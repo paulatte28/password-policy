@@ -17,3 +17,5 @@ frontend/dist/
 bin/
 obj/
 *.user
+*.docx
+~$*.docx
