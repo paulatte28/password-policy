@@ -19,3 +19,5 @@ obj/
 *.user
 *.docx
 ~$*.docx
+DESIGN_RATIONALE.md
+STUDY_GUIDE.md
