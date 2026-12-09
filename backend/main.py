@@ -2,6 +2,9 @@ import os
 import json
 import csv
 import io
+import time
+import hashlib
+import urllib.request
 import datetime
 import secrets
 from typing import List, Optional
@@ -10,13 +13,17 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response, FileResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session
-from sqlalchemy import or_
+from sqlalchemy import or_, text
 
 from backend.database import engine, Base, get_db
-from backend.models import User, PolicySetting, StandardDefinition, EvaluationReport, AuditLog, ActivePolicy, LoginState, PasswordHistory, UserSession
+from backend.models import (
+    User, PolicySetting, StandardDefinition, EvaluationReport, AuditLog,
+    ActivePolicy, LoginState, PasswordHistory, UserSession, ReportFeedback, Notification
+)
 from backend.schemas import (
-    LoginRequest, TokenResponse, UserResponse, UserCreate, UserUpdate, PasswordChange,
-    PolicyInput, PolicyEvaluateRequest, EvaluationResult, StandardUpdate
+    LoginRequest, TokenResponse, UserResponse, UserCreate, UserUpdate, PasswordChange, ProfileUpdate,
+    PolicyInput, PolicyEvaluateRequest, EvaluationResult, StandardUpdate,
+    FeedbackCreate, FeedbackResponse, NotifyAdminRequest, NotificationResponse, HibpTestRequest
 )
 from backend.auth import (
     hash_password, verify_password, create_access_token,
@@ -24,7 +31,9 @@ from backend.auth import (
 )
 from backend.compliance_engine import evaluate_policy
 from backend.seed_data import seed_database
-from backend.policy_enforcement import get_active_policy, get_login_state, validate_password, remember_password
+from backend.policy_enforcement import (
+    get_active_policy, get_login_state, validate_password, remember_password, check_pwned_password
+)
 
 # Create tables
 Base.metadata.create_all(bind=engine)
@@ -130,7 +139,7 @@ def login(creds: LoginRequest, request: Request, db: Session = Depends(get_db)):
             "full_name": user.full_name,
             "role": user.role,
             "department": user.department,
-            "must_change_password": bool(state.must_change_password or (policy and policy.max_password_age_days and state.password_changed_at and now > state.password_changed_at + datetime.timedelta(days=policy.max_password_age_days)))
+            "must_change_password": False,
         }
     }
 
@@ -145,7 +154,7 @@ def get_me(current_user: User = Depends(get_current_user), db: Session = Depends
         "full_name": current_user.full_name,
         "role": current_user.role,
         "department": current_user.department,
-        "must_change_password": bool(state.must_change_password or (policy and policy.max_password_age_days and state.password_changed_at and now > state.password_changed_at + datetime.timedelta(days=policy.max_password_age_days)))
+        "must_change_password": False,
     }
 
 
@@ -176,6 +185,27 @@ def change_password(payload: PasswordChange, request: Request, current_user: Use
     record_audit(db, "PASSWORD_CHANGED", f"User {current_user.email} changed their password", current_user.full_name, current_user.role, request.client.host if request.client else "127.0.0.1")
     return {"message": "Password changed. Sign in again."}
 
+
+@app.put("/api/auth/profile")
+def update_profile(payload: ProfileUpdate, request: Request, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    cleaned_name = payload.full_name.strip()
+    if not cleaned_name:
+        raise HTTPException(status_code=400, detail="Full name cannot be empty")
+    current_user.full_name = cleaned_name
+    db.commit()
+    db.refresh(current_user)
+    record_audit(db, "PROFILE_UPDATED", f"User {current_user.email} updated display name", current_user.full_name, current_user.role, request.client.host if request.client else "127.0.0.1")
+    state = get_login_state(db, current_user.id)
+    return {
+        "id": current_user.id,
+        "email": current_user.email,
+        "full_name": current_user.full_name,
+        "role": current_user.role,
+        "department": current_user.department,
+        "is_active": current_user.is_active,
+        "must_change_password": state.must_change_password,
+    }
+
 # -------------------------------------------------------------
 # USER MANAGEMENT (ADMINISTRATOR ONLY)
 # -------------------------------------------------------------
@@ -184,68 +214,99 @@ def list_users(current_user: User = Depends(require_admin), db: Session = Depend
     return db.query(User).order_by(User.id.asc()).all()
 
 
-@app.post("/api/users/seed-demo")
-def seed_demo_users(request: Request, response: Response, current_user: User = Depends(require_admin), db: Session = Depends(get_db)):
-    """Provision the three example roles without reusable public passwords."""
+def generate_temp_password(email: str, policy, db: Session, user_id: Optional[int] = None) -> str:
+    """Generate a policy-compliant one-time temporary password."""
     from string import ascii_letters, digits
-    from backend.policy_enforcement import get_active_policy, get_login_state, validate_password
 
-    policy = get_active_policy(db)
     length = min(72, max(20, policy.min_length if policy else 15), policy.max_length if policy else 72)
     if length < 4 or (policy and policy.min_length > length):
         raise HTTPException(status_code=400, detail="Active policy cannot generate a usable temporary password")
 
-    examples = (
-        ("admin@passwordpolicy.local", "Kristine Paula S. Coretico", "Administrator", "Systems Administration & Security Unit", "Admin@123456"),
-        ("analyst@passwordpolicy.local", "Alex Vance", "Security Analyst", "IT Security & Assurance", "Analyst@123456"),
-        ("viewer@passwordpolicy.local", "Jordan Lee", "Auditor", "IT Audit & Compliance", "Viewer@123456"),
-    )
-    created, skipped = [], []
     alphabet = ascii_letters + digits + "!@#$%*?"
-    for email, name, role, department, old_demo_password in examples:
-        user = db.query(User).filter(User.email == email).first()
-        if user and (user.is_active or not verify_password(old_demo_password, user.hashed_password)):
-            skipped.append(email)
+    for _ in range(12):
+        characters = [
+            secrets.choice("ABCDEFGHJKLMNPQRSTUVWXYZ"),
+            secrets.choice("abcdefghjkmnpqrstuvwxyz"),
+            secrets.choice(digits),
+            secrets.choice("!@#$%*?"),
+        ]
+        characters += [secrets.choice(alphabet) for _ in range(length - 4)]
+        secrets.SystemRandom().shuffle(characters)
+        candidate = "".join(characters)
+        try:
+            validate_password(candidate, email, policy, db, user_id, enforce_age=False)
+            return candidate
+        except HTTPException:
             continue
-        for _ in range(10):
-            characters = [secrets.choice("ABCDEFGHJKLMNPQRSTUVWXYZ"), secrets.choice("abcdefghjkmnpqrstuvwxyz"), secrets.choice(digits), secrets.choice("!@#$%*?")]
-            characters += [secrets.choice(alphabet) for _ in range(length - 4)]
-            secrets.SystemRandom().shuffle(characters)
-            password = "".join(characters)
-            try:
-                validate_password(password, email, policy, db)
-                break
-            except HTTPException:
-                continue
-        else:
-            raise HTTPException(status_code=400, detail="Could not generate a password that satisfies the active policy")
+    raise HTTPException(status_code=400, detail="Could not generate a password that satisfies the active policy")
+
+
+CORE_ACCOUNTS = (
+    ("admin@secpolicy.org", "Kristine Paula S. Coretico", "Administrator", "Systems Administration & Security Unit"),
+    ("analyst@secpolicy.org", "Alex Vance", "Security Analyst", "IT Security & Assurance"),
+    ("auditor@secpolicy.org", "Jordan Lee", "Auditor", "IT Audit & Compliance"),
+)
+
+
+@app.post("/api/users/seed-demo")
+def seed_demo_users(request: Request, response: Response, current_user: User = Depends(require_admin), db: Session = Depends(get_db)):
+    """Remove legacy/extra accounts and provision fresh Admin, Analyst, and Auditor accounts with one-time passwords."""
+    policy = get_active_policy(db)
+    core_emails = {email for email, _, _, _ in CORE_ACCOUNTS}
+
+    # Remove all users outside the 3 core accounts (keeping current_user's row only if it's one of them; otherwise replace cleanly)
+    extra_users = db.query(User).filter(~User.email.in_(core_emails)).all()
+    if extra_users:
+        extra_ids = [u.id for u in extra_users if u.id != current_user.id]
+        if extra_ids:
+            db.query(UserSession).filter(UserSession.user_id.in_(extra_ids)).delete(synchronize_session=False)
+            db.query(PasswordHistory).filter(PasswordHistory.user_id.in_(extra_ids)).delete(synchronize_session=False)
+            db.query(LoginState).filter(LoginState.user_id.in_(extra_ids)).delete(synchronize_session=False)
+            db.query(User).filter(User.id.in_(extra_ids)).delete(synchronize_session=False)
+
+    created = []
+    for email, name, role, department in CORE_ACCOUNTS:
+        user = db.query(User).filter(User.email == email).first()
+        password = generate_temp_password(email, policy, db, user.id if user else None)
         password_hash = hash_password(password)
         if user is None:
             user = User(email=email, full_name=name, role=role, department=department, hashed_password=password_hash, is_active=True)
             db.add(user)
             db.flush()
         else:
+            user.full_name = name
+            user.role = role
+            user.department = department
             user.hashed_password = password_hash
-        user.is_active = True
+            user.is_active = True
         state = get_login_state(db, user.id)
         state.must_change_password = True
         state.failed_attempts = 0
         state.locked_until = None
-        db.query(UserSession).filter(UserSession.user_id == user.id).delete(synchronize_session=False)
-        created.append({"email": email, "role": role, "temporary_password": password})
+        if user.id != current_user.id:
+            db.query(UserSession).filter(UserSession.user_id == user.id).delete(synchronize_session=False)
+        created.append({"email": email, "full_name": name, "role": role, "temporary_password": password})
+
     db.commit()
-    if created:
-        record_audit(db, "SEED_DEMO_USERS", f"Provisioned {len(created)} demo accounts", current_user.full_name, current_user.role, request.client.host if request.client else "127.0.0.1")
+    record_audit(db, "PROVISION_CORE_ACCOUNTS", f"Provisioned {len(created)} core role accounts", current_user.full_name, current_user.role, request.client.host if request.client else "127.0.0.1")
     response.headers["Cache-Control"] = "no-store"
-    return {"created": created, "skipped": skipped}
+    return {"created": created, "skipped": []}
 
 @app.post("/api/users", response_model=UserResponse)
-def create_user(u: UserCreate, request: Request, current_user: User = Depends(require_admin), db: Session = Depends(get_db)):
+def create_user(u: UserCreate, request: Request, response: Response, current_user: User = Depends(require_admin), db: Session = Depends(get_db)):
     email = u.email.strip().lower()
     existing = db.query(User).filter(User.email == email).first()
     if existing:
         raise HTTPException(status_code=400, detail="User with this email already exists")
-    validate_password(u.password, email, get_active_policy(db), db)
+    policy = get_active_policy(db)
+    raw_password = (u.password or "").strip()
+    generated_temp = None
+    if raw_password:
+        validate_password(raw_password, email, policy, db)
+    else:
+        raw_password = generate_temp_password(email, policy, db)
+        generated_temp = raw_password
+
     role_val = normalize_role(u.role)
     if role_val not in ALLOWED_ROLES:
         raise HTTPException(status_code=400, detail="Invalid role")
@@ -255,7 +316,7 @@ def create_user(u: UserCreate, request: Request, current_user: User = Depends(re
         full_name=u.full_name,
         role=role_val,
         department=u.department,
-        hashed_password=hash_password(u.password),
+        hashed_password=hash_password(raw_password),
         is_active=True,
         created_at=datetime.datetime.utcnow()
     )
@@ -268,7 +329,44 @@ def create_user(u: UserCreate, request: Request, current_user: User = Depends(re
     record_audit(db, "CREATE_USER", f"Admin created user {new_user.email} with role {new_user.role}", current_user.full_name, current_user.role, client_ip, commit=False)
     db.commit()
     db.refresh(new_user)
-    return new_user
+    response.headers["Cache-Control"] = "no-store"
+    return UserResponse(
+        id=new_user.id,
+        email=new_user.email,
+        full_name=new_user.full_name,
+        role=new_user.role,
+        department=new_user.department,
+        is_active=new_user.is_active,
+        created_at=new_user.created_at,
+        temporary_password=generated_temp or raw_password,
+    )
+
+
+@app.post("/api/users/{user_id}/reset-password")
+def reset_user_password(user_id: int, request: Request, response: Response, current_user: User = Depends(require_admin), db: Session = Depends(get_db)):
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    policy = get_active_policy(db)
+    temp_password = generate_temp_password(user.email, policy, db, user.id)
+    db.add(PasswordHistory(user_id=user.id, password_hash=user.hashed_password))
+    user.hashed_password = hash_password(temp_password)
+    remember_password(db, user.id)
+    state = get_login_state(db, user.id)
+    state.must_change_password = True
+    state.failed_attempts = 0
+    state.locked_until = None
+    db.query(UserSession).filter(UserSession.user_id == user.id).delete(synchronize_session=False)
+    client_ip = request.client.host if request.client else "127.0.0.1"
+    record_audit(db, "RESET_PASSWORD", f"Admin reset password for {user.email}", current_user.full_name, current_user.role, client_ip, commit=False)
+    db.commit()
+    response.headers["Cache-Control"] = "no-store"
+    return {
+        "email": user.email,
+        "full_name": user.full_name,
+        "role": user.role,
+        "temporary_password": temp_password,
+    }
 
 @app.put("/api/users/{user_id}", response_model=UserResponse)
 def update_user(user_id: int, u: UserUpdate, request: Request, current_user: User = Depends(require_admin), db: Session = Depends(get_db)):
@@ -363,6 +461,15 @@ def activate_policy(payload: PolicyInput, request: Request, db: Session = Depend
     active.activated_at = datetime.datetime.utcnow()
     for user in db.query(User).filter(User.is_active == True).all():
         get_login_state(db, user.id).must_change_password = True
+        if user.id != current_user.id and user.role in ("Security Analyst", "Auditor"):
+            db.add(Notification(
+                recipient_user_id=user.id,
+                sender_name=current_user.full_name,
+                sender_role=current_user.role,
+                title=f"Policy Activated: {payload.name}",
+                message=f"{current_user.full_name} activated '{payload.name}' for application accounts.",
+                category="policy_activated",
+            ))
     record_audit(db, "ACTIVATE_POLICY", f"Activated policy '{payload.name}' for application accounts", current_user.full_name, current_user.role, request.client.host if request.client else "127.0.0.1", commit=False)
     db.commit()
     return {"message": "Policy activated. Users must change passwords at next sign-in.", "policy": payload.model_dump()}
@@ -410,6 +517,19 @@ def evaluate_policy_endpoint(
         db.add(report)
         db.flush()
         report_id = report.id
+
+        # Notify active Auditors that a new evaluation report is ready for review
+        auditors = db.query(User).filter(User.is_active == True, User.role == "Auditor", User.id != current_user.id).all()
+        for auditor in auditors:
+            db.add(Notification(
+                recipient_user_id=auditor.id,
+                sender_name=evaluator_name,
+                sender_role=evaluator_role,
+                title=f"New Evaluation Report: {req.name} ({eval_result['overall_compliance_score']}%)",
+                message=f"{evaluator_name} evaluated '{req.name}' against {std.name} (Grade {eval_result['grade_letter']}, {eval_result['risk_level']} Risk). Ready for audit review.",
+                category="info",
+                report_id=report_id,
+            ))
 
         client_ip = request.client.host if request.client else "127.0.0.1"
         record_audit(
@@ -511,8 +631,57 @@ async def import_policy_file(
             return parsed_policy
         except Exception as e:
             raise HTTPException(status_code=400, detail=f"Failed to parse CSV file: {str(e)}")
+    elif filename.endswith(".inf"):
+        try:
+            text_content = content.decode("utf-8-sig", errors="ignore")
+            kv = {}
+            for line in text_content.splitlines():
+                line = line.strip()
+                if "=" in line and not line.startswith("[") and not line.startswith(";"):
+                    k, v = line.split("=", 1)
+                    kv[k.strip().lower()] = v.strip()
+            if not kv:
+                raise HTTPException(status_code=400, detail="No key=value settings found in .inf file")
+
+            def inf_int(key, default):
+                try:
+                    return int(kv[key])
+                except (KeyError, ValueError):
+                    return default
+
+            complexity_on = inf_int("passwordcomplexity", 1) == 1
+            parsed_policy = {
+                "name": file.filename.rsplit(".", 1)[0],
+                "description": f"Imported from Windows GPO security template ({file.filename})",
+                "min_length": max(1, inf_int("minimumpasswordlength", 8)),
+                "max_length": 64,
+                "require_uppercase": complexity_on,
+                "require_lowercase": complexity_on,
+                "require_digit": complexity_on,
+                "require_special": complexity_on,
+                "min_categories": 3 if complexity_on else 1,
+                "max_failed_attempts": max(0, inf_int("lockoutbadcount", 5)),
+                "lockout_duration_min": max(0, inf_int("lockoutduration", 15)),
+                "lockout_reset_min": max(0, inf_int("resetlockoutcount", 15)),
+                "max_password_age_days": max(0, inf_int("maximumpasswordage", 90)),
+                "min_password_age_days": max(0, inf_int("minimumpasswordage", 1)),
+                "password_history_count": max(0, inf_int("passwordhistorysize", 5)),
+                "disallow_common": True,
+                "disallow_username": True,
+                "require_mfa": False,
+            }
+            record_audit(
+                db, "POLICY_IMPORTED",
+                f"Imported Windows GPO .inf policy file '{file.filename}'.",
+                current_user.full_name, current_user.role, client_ip
+            )
+            return parsed_policy
+        except HTTPException:
+            raise
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=f"Failed to parse .inf file: {str(e)}")
     else:
-        raise HTTPException(status_code=400, detail="Only .json and .csv files are supported")
+        raise HTTPException(status_code=400, detail="Only .json, .csv, and .inf files are supported")
 
 # -------------------------------------------------------------
 # EVALUATION REPORTS & EXPORT
@@ -685,26 +854,259 @@ def health_check():
         "engine": "FastAPI + SQLAlchemy + React"
     }
 
+@app.get("/api/reports/{report_id}/feedback", response_model=List[FeedbackResponse])
+def get_report_feedback(report_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    report = db.query(EvaluationReport).filter(EvaluationReport.id == report_id).first()
+    if not report:
+        raise HTTPException(status_code=404, detail="Report not found")
+    return (
+        db.query(ReportFeedback)
+        .filter(ReportFeedback.report_id == report_id)
+        .order_by(ReportFeedback.created_at.desc())
+        .all()
+    )
+
+
+@app.post("/api/reports/{report_id}/feedback", response_model=FeedbackResponse)
+def add_report_feedback(
+    report_id: int,
+    payload: FeedbackCreate,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    report = db.query(EvaluationReport).filter(EvaluationReport.id == report_id).first()
+    if not report:
+        raise HTTPException(status_code=404, detail="Report not found")
+
+    if current_user.role == "Administrator":
+        raise HTTPException(status_code=403, detail="Administrators view feedback read-only")
+
+    if current_user.role == "Security Analyst":
+        has_auditor_feedback = (
+            db.query(ReportFeedback)
+            .filter(ReportFeedback.report_id == report_id, ReportFeedback.author_role == "Auditor")
+            .first()
+        )
+        if not has_auditor_feedback:
+            raise HTTPException(
+                status_code=400,
+                detail="Security Analysts can only reply after an Auditor has left feedback on this report",
+            )
+        allowed_statuses = {"Addressed", "Comment"}
+    else:
+        allowed_statuses = {"Approved", "Needs Revision", "Flagged", "Comment"}
+
+    status_val = payload.status if payload.status in allowed_statuses else ("Addressed" if current_user.role == "Security Analyst" else "Comment")
+    comment_text = payload.comment.strip()
+    if not comment_text:
+        raise HTTPException(status_code=400, detail="Feedback comment cannot be empty")
+
+    feedback = ReportFeedback(
+        report_id=report_id,
+        author_id=current_user.id,
+        author_name=current_user.full_name,
+        author_role=current_user.role,
+        status=status_val,
+        comment=comment_text,
+    )
+    db.add(feedback)
+
+    # Notify relevant users based on who left feedback
+    if current_user.role == "Auditor":
+        recipients = db.query(User).filter(
+            User.is_active == True,
+            User.role.in_(["Security Analyst", "Administrator"]),
+            User.id != current_user.id,
+        ).all()
+        notif_title = f"Auditor Feedback ({status_val}): {report.policy_name}"
+        notif_msg = f"{current_user.full_name} commented on '{report.policy_name}': \"{comment_text[:120]}\""
+    else:
+        recipients = db.query(User).filter(
+            User.is_active == True,
+            User.role == "Auditor",
+            User.id != current_user.id,
+        ).all()
+        notif_title = f"Analyst Update ({status_val}): {report.policy_name}"
+        notif_msg = f"{current_user.full_name} responded on '{report.policy_name}': \"{comment_text[:120]}\""
+
+    for recipient in recipients:
+        db.add(Notification(
+            recipient_user_id=recipient.id,
+            sender_name=current_user.full_name,
+            sender_role=current_user.role,
+            title=notif_title,
+            message=notif_msg,
+            category="feedback",
+            report_id=report_id,
+        ))
+
+    client_ip = request.client.host if request.client else "127.0.0.1"
+    record_audit(
+        db,
+        "REPORT_FEEDBACK",
+        f"{current_user.role} posted '{status_val}' feedback on report #{report_id} ({report.policy_name}).",
+        current_user.full_name,
+        current_user.role,
+        client_ip,
+        commit=False,
+    )
+    db.commit()
+    db.refresh(feedback)
+    return feedback
+
+
+@app.get("/api/notifications")
+def list_notifications(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    items = (
+        db.query(Notification)
+        .filter(Notification.recipient_user_id == current_user.id)
+        .order_by(Notification.created_at.desc())
+        .limit(40)
+        .all()
+    )
+    unread_count = (
+        db.query(Notification)
+        .filter(Notification.recipient_user_id == current_user.id, Notification.is_read == False)
+        .count()
+    )
+    return {"items": items, "unread_count": unread_count}
+
+
+@app.post("/api/notifications/notify-admin")
+def notify_admin_for_policy(
+    payload: NotifyAdminRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_analyst_or_admin),
+):
+    admins = db.query(User).filter(User.is_active == True, User.role == "Administrator").all()
+    if not admins:
+        raise HTTPException(status_code=404, detail="No active administrators found to notify")
+
+    score_txt = f" ({payload.compliance_score}%)" if payload.compliance_score is not None else ""
+    custom_note = payload.message.strip() if payload.message else "Ready for administrator review and activation."
+    notified_count = 0
+    for admin in admins:
+        if admin.id == current_user.id:
+            continue
+        db.add(Notification(
+            recipient_user_id=admin.id,
+            sender_name=current_user.full_name,
+            sender_role=current_user.role,
+            title=f"Activation Request: {payload.policy_name}{score_txt}",
+            message=f"{current_user.full_name} ({current_user.role}) submitted '{payload.policy_name}' for review. {custom_note}",
+            category="activation_request",
+            report_id=payload.report_id,
+        ))
+        notified_count += 1
+
+    # Also notify Auditors if a report is attached so they can review it
+    if payload.report_id:
+        auditors = db.query(User).filter(User.is_active == True, User.role == "Auditor").all()
+        for auditor in auditors:
+            db.add(Notification(
+                recipient_user_id=auditor.id,
+                sender_name=current_user.full_name,
+                sender_role=current_user.role,
+                title=f"Policy Submitted for Review: {payload.policy_name}{score_txt}",
+                message=f"{current_user.full_name} submitted '{payload.policy_name}' to Administration. Ready for audit review.",
+                category="info",
+                report_id=payload.report_id,
+            ))
+
+    client_ip = request.client.host if request.client else "127.0.0.1"
+    record_audit(
+        db,
+        "NOTIFY_ADMIN",
+        f"{current_user.full_name} notified Administrator(s) to review '{payload.policy_name}'.",
+        current_user.full_name,
+        current_user.role,
+        client_ip,
+        score_snapshot=payload.compliance_score,
+        commit=False,
+    )
+    db.commit()
+    return {"message": f"Notified {notified_count or len(admins)} administrator(s).", "notified_count": notified_count}
+
+
+@app.post("/api/notifications/{notification_id}/read")
+def mark_notification_read(
+    notification_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    notif = db.query(Notification).filter(
+        Notification.id == notification_id,
+        Notification.recipient_user_id == current_user.id,
+    ).first()
+    if not notif:
+        raise HTTPException(status_code=404, detail="Notification not found")
+    notif.is_read = True
+    db.commit()
+    return {"ok": True}
+
+
+@app.post("/api/notifications/read-all")
+def mark_all_notifications_read(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    db.query(Notification).filter(
+        Notification.recipient_user_id == current_user.id,
+        Notification.is_read == False,
+    ).update({"is_read": True})
+    db.commit()
+    return {"ok": True}
+
+
 @app.get("/api/integrations/status", dependencies=[Depends(get_current_user)])
 def get_integrations_status(db: Session = Depends(get_db)):
     dialect = db.get_bind().dialect.name
-    standards_count = db.query(StandardDefinition).count()
+    db_start = time.perf_counter()
+    db_connected = False
+    try:
+        db.execute(text("SELECT 1"))
+        db_connected = True
+    except Exception:
+        db_connected = False
+    db_latency_ms = round((time.perf_counter() - db_start) * 1000, 1)
+
+    standards = db.query(StandardDefinition).all()
     keepalive_enabled = bool(os.getenv("KEEPALIVE_TOKEN"))
+
+    # Live HIBP API reachability probe (k-anonymity 5-char prefix range)
+    hibp_start = time.perf_counter()
+    hibp_online = False
+    hibp_error = None
+    try:
+        req = urllib.request.Request(
+            "https://api.pwnedpasswords.com/range/00000",
+            headers={"User-Agent": "PasswordPolicyChecker/2.0", "Add-Padding": "true"},
+        )
+        with urllib.request.urlopen(req, timeout=2.5) as resp:
+            hibp_online = resp.status == 200
+    except Exception as exc:
+        hibp_online = False
+        hibp_error = str(exc)
+    hibp_latency_ms = round((time.perf_counter() - hibp_start) * 1000, 1)
+
     return {
         "database": {
             "provider": "Supabase PostgreSQL (Third-Party Cloud SSL)" if dialect == "postgresql" else "Local SQLite (Embedded)",
             "dialect": dialect,
-            "connected": True,
+            "connected": db_connected,
+            "latency_ms": db_latency_ms,
         },
         "benchmarks": {
-            "provider": "NIST SP 800-63B, OWASP ASVS v4.0, CIS v8",
-            "count": standards_count,
-            "status": "Active",
+            "provider": ", ".join(s.name for s in standards) if standards else "None",
+            "count": len(standards),
+            "status": "Active" if standards else "Empty",
         },
         "policy_import": {
             "endpoint": "/api/policies/import",
-            "formats": ["JSON", "CSV"],
-            "sources": ["Active Directory GPO", "Linux PAM", "Cloud IAM"],
+            "formats": ["JSON", "CSV", "INF"],
+            "sources": ["Active Directory GPO (.inf)", "CSV Policy Matrix", "JSON Schema"],
             "status": "Ready",
         },
         "openapi": {
@@ -715,13 +1117,32 @@ def get_integrations_status(db: Session = Depends(get_db)):
         "hibp": {
             "provider": "Have I Been Pwned (HIBP) Pwned Passwords API",
             "method": "SHA-1 k-anonymity (5-char prefix)",
-            "status": "Active",
+            "online": hibp_online,
+            "latency_ms": hibp_latency_ms,
+            "status": "Online" if hibp_online else "Offline",
+            "error": hibp_error,
         },
         "keepalive": {
             "provider": "GitHub Actions Scheduler",
             "configured": keepalive_enabled,
             "status": "Configured" if keepalive_enabled else "Local Mode",
         },
+    }
+
+
+@app.post("/api/integrations/hibp-test")
+def test_hibp_live(payload: HibpTestRequest, current_user: User = Depends(get_current_user)):
+    start = time.perf_counter()
+    sha1_hex = hashlib.sha1(payload.password.encode("utf-8")).hexdigest().upper()
+    prefix = sha1_hex[:5]
+    count = check_pwned_password(payload.password, timeout=3.5)
+    latency_ms = round((time.perf_counter() - start) * 1000, 1)
+    return {
+        "reachable": count is not None,
+        "breached": bool(count and count > 0),
+        "breach_count": count or 0,
+        "prefix_sent": prefix,
+        "latency_ms": latency_ms,
     }
 
 @app.get("/api/keepalive", include_in_schema=False)

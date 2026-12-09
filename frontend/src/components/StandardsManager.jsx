@@ -1,9 +1,10 @@
 import React, { useState, useEffect } from 'react';
-import { Check, Save, PenLine } from 'lucide-react';
+import { Check, Save, PenLine, ChevronLeft, ChevronRight } from 'lucide-react';
 import { api } from '../api';
 
 export default function StandardsManager({ user }) {
   const [standards, setStandards] = useState([]);
+  const [activeIndex, setActiveIndex] = useState(0);
   const [editingId, setEditingId] = useState(null);
   const [formData, setFormData] = useState({});
   const [saveMessage, setSaveMessage] = useState('');
@@ -47,9 +48,25 @@ export default function StandardsManager({ user }) {
     }
   }
 
+  function goPrev() {
+    if (!standards.length) return;
+    setEditingId(null);
+    setActiveIndex((prev) => (prev - 1 + standards.length) % standards.length);
+  }
+
+  function goNext() {
+    if (!standards.length) return;
+    setEditingId(null);
+    setActiveIndex((prev) => (prev + 1) % standards.length);
+  }
+
+  const currentStandard = standards[activeIndex] || null;
+  const isEditing = currentStandard ? editingId === currentStandard.id : false;
+  const canEdit = user?.role === 'Administrator';
+
   return (
     <div className="workspace-page">
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '16px', marginBottom: '28px' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '16px', marginBottom: '20px' }}>
         <div>
           <span className="page-eyebrow">Reference material</span>
           <h1>Benchmarks</h1>
@@ -64,38 +81,68 @@ export default function StandardsManager({ user }) {
         )}
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: '24px' }}>
-        {standards.map((s) => {
-          const isEditing = editingId === s.id;
-          const canEdit = user?.role === 'Administrator';
+      {standards.length > 0 && currentStandard && (
+        <>
+          <div className="benchmark-carousel-nav">
+            <div className="benchmark-carousel-tabs" role="tablist" aria-label="Security benchmarks">
+              {standards.map((s, idx) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={idx === activeIndex}
+                  className={`benchmark-tab-btn${idx === activeIndex ? ' is-active' : ''}`}
+                  onClick={() => {
+                    setEditingId(null);
+                    setActiveIndex(idx);
+                  }}
+                >
+                  {s.name}
+                </button>
+              ))}
+            </div>
+            <div className="benchmark-carousel-arrows">
+              <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginRight: '4px' }}>
+                {activeIndex + 1} / {standards.length}
+              </span>
+              <button type="button" className="benchmark-arrow-btn" onClick={goPrev} aria-label="Previous benchmark">
+                <ChevronLeft size={18} />
+              </button>
+              <button type="button" className="benchmark-arrow-btn" onClick={goNext} aria-label="Next benchmark">
+                <ChevronRight size={18} />
+              </button>
+            </div>
+          </div>
 
-          return (
-            <div key={s.id} className="sec-card" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
+          <div className="sec-card" style={{ padding: '28px' }}>
+            <div className="benchmark-slide-grid">
               <div>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
-                  <span style={{ fontSize: '0.75rem', background: 'rgba(141, 53, 105, 0.12)', color: 'var(--accent-cyan)', padding: '2px 8px', borderRadius: '4px', fontWeight: 700 }}>
-                    {s.publisher}
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '12px' }}>
+                  <span style={{ fontSize: '0.75rem', background: 'rgba(141, 53, 105, 0.12)', color: 'var(--accent-cyan)', padding: '3px 10px', borderRadius: '9999px', fontWeight: 700 }}>
+                    {currentStandard.publisher}
                   </span>
-                  {s.is_custom_editable && (
-                    <span style={{ fontSize: '0.72rem', background: 'rgba(99, 35, 70, 0.15)', color: 'var(--primary)', padding: '2px 8px', borderRadius: '4px', fontWeight: 600 }}>
+                  {currentStandard.is_custom_editable && (
+                    <span style={{ fontSize: '0.72rem', background: 'rgba(99, 35, 70, 0.15)', color: 'var(--primary)', padding: '3px 10px', borderRadius: '9999px', fontWeight: 600 }}>
                       Customizable
                     </span>
                   )}
                 </div>
-                <h3 style={{ fontSize: '1.25rem', fontWeight: 700, marginBottom: '4px' }}>{s.name}</h3>
-                <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)', marginBottom: '14px' }}>{s.subtitle}</div>
-                <p style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', lineHeight: 1.5, marginBottom: '20px' }}>
-                  {s.description}
+                <h3 style={{ fontSize: '1.4rem', fontWeight: 700, marginBottom: '6px' }}>{currentStandard.name}</h3>
+                <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)', marginBottom: '16px' }}>{currentStandard.subtitle}</div>
+                <p style={{ fontSize: '0.9rem', color: 'var(--text-secondary)', lineHeight: 1.6, margin: 0 }}>
+                  {currentStandard.description}
                 </p>
+              </div>
 
+              <div>
                 {isEditing ? (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', background: 'var(--bg-inset)', padding: '14px', borderRadius: 'var(--radius-sm)', marginBottom: '16px' }}>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', background: 'var(--bg-inset)', padding: '16px', borderRadius: 'var(--radius-sm)', marginBottom: '16px' }}>
                     <div>
                       <label style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Min Length (Chars)</label>
                       <input
                         type="number"
                         value={formData.recommended_min_length}
-                        onChange={(e) => setFormData({ ...formData, recommended_min_length: parseInt(e.target.value) })}
+                        onChange={(e) => setFormData({ ...formData, recommended_min_length: parseInt(e.target.value, 10) })}
                         className="sec-input"
                       />
                     </div>
@@ -104,7 +151,7 @@ export default function StandardsManager({ user }) {
                       <input
                         type="number"
                         value={formData.max_failed_attempts_threshold}
-                        onChange={(e) => setFormData({ ...formData, max_failed_attempts_threshold: parseInt(e.target.value) })}
+                        onChange={(e) => setFormData({ ...formData, max_failed_attempts_threshold: parseInt(e.target.value, 10) })}
                         className="sec-input"
                       />
                     </div>
@@ -113,7 +160,7 @@ export default function StandardsManager({ user }) {
                       <input
                         type="number"
                         value={formData.min_lockout_duration_minutes}
-                        onChange={(e) => setFormData({ ...formData, min_lockout_duration_minutes: parseInt(e.target.value) })}
+                        onChange={(e) => setFormData({ ...formData, min_lockout_duration_minutes: parseInt(e.target.value, 10) })}
                         className="sec-input"
                       />
                     </div>
@@ -122,65 +169,80 @@ export default function StandardsManager({ user }) {
                       <input
                         type="number"
                         value={formData.recommended_max_password_age_days}
-                        onChange={(e) => setFormData({ ...formData, recommended_max_password_age_days: parseInt(e.target.value) })}
+                        onChange={(e) => setFormData({ ...formData, recommended_max_password_age_days: parseInt(e.target.value, 10) })}
                         className="sec-input"
                       />
                     </div>
                   </div>
                 ) : (
-                  <div style={{ background: 'var(--bg-inset)', padding: '12px 16px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border-subtle)', fontSize: '0.82rem', display: 'flex', flexDirection: 'column', gap: '6px', marginBottom: '16px' }}>
+                  <div style={{ background: 'var(--bg-inset)', padding: '16px 18px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border-subtle)', fontSize: '0.85rem', display: 'flex', flexDirection: 'column', gap: '10px', marginBottom: '16px' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                       <span style={{ color: 'var(--text-muted)' }}>Recommended Min Length:</span>
-                      <strong style={{ color: 'var(--text-primary)' }}>{s.recommended_min_length} chars</strong>
+                      <strong style={{ color: 'var(--text-primary)' }}>{currentStandard.recommended_min_length} chars</strong>
                     </div>
                     <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                       <span style={{ color: 'var(--text-muted)' }}>Lockout Max Failures:</span>
-                      <strong style={{ color: 'var(--text-primary)' }}>{s.max_failed_attempts_threshold} attempts</strong>
+                      <strong style={{ color: 'var(--text-primary)' }}>{currentStandard.max_failed_attempts_threshold} attempts</strong>
                     </div>
                     <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                       <span style={{ color: 'var(--text-muted)' }}>Lockout Duration:</span>
-                      <strong style={{ color: 'var(--text-primary)' }}>{s.min_lockout_duration_minutes} mins</strong>
+                      <strong style={{ color: 'var(--text-primary)' }}>{currentStandard.min_lockout_duration_minutes} mins</strong>
                     </div>
                     <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                       <span style={{ color: 'var(--text-muted)' }}>Max Password Age:</span>
                       <strong style={{ color: 'var(--text-primary)' }}>
-                        {s.recommended_max_password_age_days === 0 ? 'No arbitrary rotation' : `${s.recommended_max_password_age_days} days`}
+                        {currentStandard.recommended_max_password_age_days === 0 ? 'No arbitrary rotation' : `${currentStandard.recommended_max_password_age_days} days`}
                       </strong>
                     </div>
                     <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                       <span style={{ color: 'var(--text-muted)' }}>History Retention:</span>
-                      <strong style={{ color: 'var(--text-primary)' }}>{s.recommended_password_history_count} remembered</strong>
+                      <strong style={{ color: 'var(--text-primary)' }}>{currentStandard.recommended_password_history_count} remembered</strong>
                     </div>
                     <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                       <span style={{ color: 'var(--text-muted)' }}>MFA Recommendation:</span>
-                      <strong style={{ color: 'var(--accent-cyan)' }}>{s.mfa_recommendation}</strong>
+                      <strong style={{ color: 'var(--accent-cyan)' }}>{currentStandard.mfa_recommendation}</strong>
                     </div>
                   </div>
                 )}
-              </div>
 
-              {canEdit && (
-                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
-                  {isEditing ? (
-                    <>
-                      <button onClick={() => setEditingId(null)} className="btn-secondary-custom" style={{ padding: '6px 12px', fontSize: '0.8rem' }}>
-                        Cancel
+                {canEdit && (
+                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+                    {isEditing ? (
+                      <>
+                        <button onClick={() => setEditingId(null)} className="btn-secondary-custom" style={{ padding: '7px 14px', fontSize: '0.82rem' }}>
+                          Cancel
+                        </button>
+                        <button onClick={() => handleSave(currentStandard.id)} className="btn-cyan-custom" style={{ padding: '7px 16px', fontSize: '0.82rem' }}>
+                          <Save size={14} /> Save Rules
+                        </button>
+                      </>
+                    ) : (
+                      <button onClick={() => startEdit(currentStandard)} className="btn-secondary-custom" style={{ padding: '7px 16px', fontSize: '0.82rem' }}>
+                        <PenLine size={14} /> Edit Limits
                       </button>
-                      <button onClick={() => handleSave(s.id)} className="btn-cyan-custom" style={{ padding: '6px 14px', fontSize: '0.8rem' }}>
-                        <Save size={13} /> Save Rules
-                      </button>
-                    </>
-                  ) : (
-                    <button onClick={() => startEdit(s)} className="btn-secondary-custom" style={{ padding: '6px 14px', fontSize: '0.8rem' }}>
-                      <PenLine size={13} /> Edit Limits
-                    </button>
-                  )}
-                </div>
-              )}
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
-          );
-        })}
-      </div>
+          </div>
+
+          <div className="benchmark-dots" aria-label="Slide indicators">
+            {standards.map((s, idx) => (
+              <button
+                key={s.id}
+                type="button"
+                className={`benchmark-dot${idx === activeIndex ? ' is-active' : ''}`}
+                onClick={() => {
+                  setEditingId(null);
+                  setActiveIndex(idx);
+                }}
+                aria-label={`Show ${s.name}`}
+              />
+            ))}
+          </div>
+        </>
+      )}
     </div>
   );
 }

@@ -1,0 +1,20 @@
+{
+  "name": "Hardened Enterprise Policy (Good Example)",
+  "description": "NIST SP 800-63B aligned policy with 14-char minimum, lockout, history, HIBP screening, and MFA",
+  "min_length": 14,
+  "max_length": 128,
+  "require_uppercase": true,
+  "require_lowercase": true,
+  "require_digit": true,
+  "require_special": true,
+  "min_categories": 3,
+  "max_failed_attempts": 5,
+  "lockout_duration_min": 15,
+  "lockout_reset_min": 15,
+  "max_password_age_days": 0,
+  "min_password_age_days": 1,
+  "password_history_count": 10,
+  "disallow_common": true,
+  "disallow_username": true,
+  "require_mfa": true
+}

@@ -48,6 +48,19 @@ export const api = {
     return res.json();
   },
 
+  async updateProfile(fullName) {
+    const res = await fetch(`${API_BASE}/auth/profile`, {
+      method: 'PUT',
+      headers: getAuthHeaders(),
+      body: JSON.stringify({ full_name: fullName }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || 'Could not update profile');
+    }
+    return res.json();
+  },
+
   async getActivePolicy() {
     const res = await fetch(`${API_BASE}/policies/active`, { headers: getAuthHeaders() });
     if (!res.ok) throw new Error('Could not load active policy');
@@ -94,6 +107,18 @@ export const api = {
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
       throw new Error(err.detail || 'Failed to create user');
+    }
+    return res.json();
+  },
+
+  async resetUserPassword(userId) {
+    const res = await fetch(`${API_BASE}/users/${userId}/reset-password`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || 'Failed to reset password');
     }
     return res.json();
   },
@@ -211,6 +236,75 @@ export const api = {
   async getIntegrationsStatus() {
     const res = await fetch(`${API_BASE}/integrations/status`, { headers: getAuthHeaders() });
     if (!res.ok) throw new Error('Failed to load integrations status');
+    return res.json();
+  },
+
+  async testHibpLive(password) {
+    const res = await fetch(`${API_BASE}/integrations/hibp-test`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify({ password }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || 'HIBP check failed');
+    }
+    return res.json();
+  },
+
+  async getReportFeedback(reportId) {
+    const res = await fetch(`${API_BASE}/reports/${reportId}/feedback`, { headers: getAuthHeaders() });
+    if (!res.ok) throw new Error('Failed to load report feedback');
+    return res.json();
+  },
+
+  async addReportFeedback(reportId, status, comment) {
+    const res = await fetch(`${API_BASE}/reports/${reportId}/feedback`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify({ status, comment }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || 'Failed to submit feedback');
+    }
+    return res.json();
+  },
+
+  async getNotifications() {
+    const res = await fetch(`${API_BASE}/notifications`, { headers: getAuthHeaders() });
+    if (!res.ok) throw new Error('Failed to load notifications');
+    return res.json();
+  },
+
+  async notifyAdmin(payload) {
+    const res = await fetch(`${API_BASE}/notifications/notify-admin`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || 'Failed to notify administrator');
+    }
+    return res.json();
+  },
+
+  async markNotificationRead(id) {
+    const res = await fetch(`${API_BASE}/notifications/${id}/read`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+    });
+    if (!res.ok) throw new Error('Failed to mark notification read');
+    return res.json();
+  },
+
+  async markAllNotificationsRead() {
+    const res = await fetch(`${API_BASE}/notifications/read-all`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+    });
+    if (!res.ok) throw new Error('Failed to mark notifications read');
     return res.json();
   },
 };

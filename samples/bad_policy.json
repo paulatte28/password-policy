@@ -1,0 +1,20 @@
+{
+  "name": "Legacy Weak Policy (Bad Example)",
+  "description": "Insecure policy with short length, no lockout, no history, and no MFA",
+  "min_length": 6,
+  "max_length": 16,
+  "require_uppercase": false,
+  "require_lowercase": true,
+  "require_digit": true,
+  "require_special": false,
+  "min_categories": 2,
+  "max_failed_attempts": 0,
+  "lockout_duration_min": 0,
+  "lockout_reset_min": 0,
+  "max_password_age_days": 30,
+  "min_password_age_days": 0,
+  "password_history_count": 0,
+  "disallow_common": false,
+  "disallow_username": false,
+  "require_mfa": false
+}

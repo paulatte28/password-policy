@@ -1,5 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import { GitCompare } from 'lucide-react';
+import { GitCompare, Download } from 'lucide-react';
+import { jsPDF } from 'jspdf';
+import autoTable from 'jspdf-autotable';
 import { api } from '../api';
 
 export default function PolicyCompare({ onViewReport }) {
@@ -56,6 +58,50 @@ export default function PolicyCompare({ onViewReport }) {
 
   const snapL = leftReport?.policy_snapshot || {};
   const snapR = rightReport?.policy_snapshot || {};
+
+  function handleDownloadPdf() {
+    if (!leftReport && !rightReport) return;
+    const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a4' });
+    const leftTitle = leftReport?.policy_name || 'Policy A';
+    const rightTitle = rightReport?.policy_name || 'Policy B';
+
+    doc.setFontSize(18);
+    doc.setTextColor(99, 45, 77);
+    doc.text('Password Policy Comparison Report', 40, 48);
+
+    doc.setFontSize(10);
+    doc.setTextColor(92, 82, 93);
+    doc.text(`Generated: ${new Date().toLocaleString()}`, 40, 66);
+    doc.text(`Baseline (A): ${leftTitle}   |   Comparison (B): ${rightTitle}`, 40, 82);
+
+    autoTable(doc, {
+      startY: 102,
+      head: [['Rule / Metric', leftTitle, rightTitle, 'Status']],
+      body: rows.map((r) => [
+        r.label,
+        r.left,
+        r.right,
+        r.left !== r.right ? 'Differs' : 'Match',
+      ]),
+      styles: { fontSize: 9.5, cellPadding: 7, textColor: [34, 27, 34] },
+      headStyles: { fillColor: [99, 45, 77], textColor: [255, 255, 255], fontStyle: 'bold' },
+      alternateRowStyles: { fillColor: [248, 245, 247] },
+      didParseCell(data) {
+        if (data.section === 'body' && data.row.raw[3] === 'Differs') {
+          data.cell.styles.fontStyle = 'bold';
+          if (data.column.index === 3) {
+            data.cell.styles.textColor = [141, 53, 105];
+          }
+        }
+      },
+    });
+
+    const safeName = `${leftTitle}_vs_${rightTitle}`
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_|_$/g, '');
+    doc.save(`policy_comparison_${safeName || 'report'}.pdf`);
+  }
 
   const rows = [
     {
@@ -117,12 +163,22 @@ export default function PolicyCompare({ onViewReport }) {
 
   return (
     <div className="workspace-page">
-      <div style={{ marginBottom: '28px' }}>
-        <span className="page-eyebrow">Saved work</span>
-        <h1>Compare reports</h1>
-        <p style={{ color: 'var(--text-secondary)', fontSize: '0.92rem' }}>
-          Select two reports to see how their rules and results differ.
-        </p>
+      <div className="page-header-row">
+        <div>
+          <span className="page-eyebrow">Saved work</span>
+          <h1>Compare reports</h1>
+          <p className="page-subtitle">
+            Select two reports to see how their rules and results differ.
+          </p>
+        </div>
+        <button
+          type="button"
+          className="btn-cyan-custom"
+          onClick={handleDownloadPdf}
+          disabled={!leftReport && !rightReport}
+        >
+          <Download size={16} /> Download PDF
+        </button>
       </div>
 
       <div className="sec-card" style={{ padding: '18px 24px', marginBottom: '28px', display: 'grid', gridTemplateColumns: '1fr auto 1fr', gap: '20px', alignItems: 'center' }}>

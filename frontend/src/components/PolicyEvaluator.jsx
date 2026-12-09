@@ -8,13 +8,16 @@ import {
   RefreshCw,
   SlidersVertical,
   Play,
+  BellRing,
 } from 'lucide-react';
 import { api } from '../api';
 
-export default function PolicyEvaluator({ onEvaluationComplete, user }) {
+export default function PolicyEvaluator({ onEvaluationComplete, user, onNotifySuccess }) {
   const [standards, setStandards] = useState([]);
   const [selectedStandard, setSelectedStandard] = useState('NIST_SP_800_63B');
   const [loading, setLoading] = useState(false);
+  const [notifying, setNotifying] = useState(false);
+  const [notifyMessage, setNotifyMessage] = useState('');
   const [importing, setImporting] = useState(false);
   const [importStatus, setImportStatus] = useState('');
   const [activePolicyName, setActivePolicyName] = useState(null);
@@ -193,6 +196,23 @@ export default function PolicyEvaluator({ onEvaluationComplete, user }) {
     }
   }
 
+  async function handleNotifyAdmin() {
+    try {
+      setNotifying(true);
+      setNotifyMessage('');
+      const res = await api.notifyAdmin({
+        policy_name: policy.name,
+        message: `Drafted in Policy Editor (Min length: ${policy.min_length}, Max fails: ${policy.max_failed_attempts}). Please review for activation.`,
+      });
+      setNotifyMessage(res.message || 'Administrator notified.');
+      onNotifySuccess?.();
+    } catch (err) {
+      alert(`Could not notify administrator: ${err.message}`);
+    } finally {
+      setNotifying(false);
+    }
+  }
+
   return (
     <div className="workspace-page policy-editor">
       <div style={{ marginBottom: '28px' }}>
@@ -220,11 +240,11 @@ export default function PolicyEvaluator({ onEvaluationComplete, user }) {
 
         <div className="sec-card" style={{ padding: '14px 20px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-            <label className="btn-secondary-custom" style={{ padding: '6px 14px', fontSize: '0.82rem', cursor: 'pointer', margin: 0 }}>
-              <Upload size={14} /> Import External Policy (JSON / CSV)
-              <input type="file" accept=".json,.csv" onChange={handleFileUpload} style={{ display: 'none' }} />
+            <label className="btn-secondary-custom btn-sm-custom" style={{ cursor: 'pointer', margin: 0 }}>
+              <Upload size={14} /> Import Policy (JSON / CSV / INF)
+              <input type="file" accept=".json,.csv,.inf" onChange={handleFileUpload} style={{ display: 'none' }} />
             </label>
-            <button type="button" onClick={handleExportJson} className="btn-secondary-custom" style={{ padding: '6px 14px', fontSize: '0.82rem' }}>
+            <button type="button" onClick={handleExportJson} className="btn-secondary-custom btn-sm-custom">
               <Download size={14} /> Export JSON
             </button>
           </div>
@@ -578,14 +598,24 @@ export default function PolicyEvaluator({ onEvaluationComplete, user }) {
         </div>
 
         <div className="editor-actions">
-          <p>Evaluation saves a report. Activation changes the rules used for app accounts.</p>
+          <div>
+            <p>Evaluation saves a report. Activation changes the rules used for app accounts.</p>
+            {notifyMessage && (
+              <p style={{ color: 'var(--color-pass)', fontWeight: 600, marginTop: '4px' }}>{notifyMessage}</p>
+            )}
+          </div>
           <div className="editor-action-buttons">
             {user?.role === 'Administrator' && (
               <button type="button" className="btn-secondary-custom" onClick={handleActivate}>
                 Activate these rules
               </button>
             )}
-            <button type="submit" disabled={loading} className="btn-cyan-custom" style={{ padding: '11px 20px', justifyContent: 'center' }}>
+            {user?.role === 'Security Analyst' && (
+              <button type="button" className="btn-secondary-custom" onClick={handleNotifyAdmin} disabled={notifying}>
+                <BellRing size={16} /> {notifying ? 'Notifying...' : 'Notify Admin'}
+              </button>
+            )}
+            <button type="submit" disabled={loading} className="btn-cyan-custom">
               {loading ? (
                 'Evaluating Policy...'
               ) : (

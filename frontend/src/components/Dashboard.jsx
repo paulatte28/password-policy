@@ -5,6 +5,8 @@ import {
   ArrowRight,
   FileText,
   Users,
+  RefreshCw,
+  ShieldAlert,
 } from 'lucide-react';
 import { api } from '../api';
 
@@ -12,8 +14,38 @@ export default function Dashboard({ user, onStartEvaluation, onViewReport, onNav
   const [stats, setStats] = useState(null);
   const [activePolicy, setActivePolicy] = useState(null);
   const [integrations, setIntegrations] = useState(null);
+  const [refreshingIntegrations, setRefreshingIntegrations] = useState(false);
+  const [hibpPassword, setHibpPassword] = useState('');
+  const [hibpResult, setHibpResult] = useState(null);
+  const [hibpTesting, setHibpTesting] = useState(false);
   const [error, setError] = useState('');
   const isReadOnly = user?.role === 'Auditor' || user?.role === 'Viewer';
+
+  async function refreshIntegrations() {
+    setRefreshingIntegrations(true);
+    try {
+      const data = await api.getIntegrationsStatus();
+      setIntegrations(data);
+    } catch {
+      // keep existing state
+    } finally {
+      setRefreshingIntegrations(false);
+    }
+  }
+
+  async function handleHibpTest(e) {
+    e.preventDefault();
+    if (!hibpPassword) return;
+    setHibpTesting(true);
+    try {
+      const res = await api.testHibpLive(hibpPassword);
+      setHibpResult(res);
+    } catch (err) {
+      setHibpResult({ reachable: false, error: err.message });
+    } finally {
+      setHibpTesting(false);
+    }
+  }
 
   useEffect(() => {
     Promise.all([
@@ -36,13 +68,29 @@ export default function Dashboard({ user, onStartEvaluation, onViewReport, onNav
     <div className="overview-page">
       <div className="page-heading">
         <div>
-          <span className="page-eyebrow">Workspace overview</span>
+          <span className="page-eyebrow">
+            {isReadOnly
+              ? 'Auditor workspace · Read-only'
+              : user?.role === 'Security Analyst'
+                ? 'Security Analyst workspace'
+                : 'Administrator workspace'}
+          </span>
           <h1>Good to see you, {user?.full_name?.split(' ')[0] || 'there'}.</h1>
-          <p>Review the active policy and recent evaluations from one place.</p>
+          <p>
+            {isReadOnly
+              ? 'Inspect the active policy, review evaluation reports, and send audit feedback.'
+              : user?.role === 'Security Analyst'
+                ? 'Evaluate password policies, address auditor feedback, and notify administrators for activation.'
+                : 'Review the active policy, approve analyst requests, and manage workspace access.'}
+          </p>
         </div>
-        {!isReadOnly && (
+        {!isReadOnly ? (
           <button className="btn-primary-custom" onClick={onStartEvaluation}>
             <ClipboardList size={17} /> Open policy editor
+          </button>
+        ) : (
+          <button className="btn-secondary-custom" onClick={() => onNavigate('history')}>
+            <FileText size={17} /> Review reports
           </button>
         )}
       </div>
@@ -194,11 +242,25 @@ export default function Dashboard({ user, onStartEvaluation, onViewReport, onNav
 
           {integrations && (
             <div className="overview-panel summary-panel">
-              <span className="section-label">Third-Party &amp; Integrations</span>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                <span className="section-label">Third-Party &amp; Integrations</span>
+                <button
+                  type="button"
+                  onClick={refreshIntegrations}
+                  disabled={refreshingIntegrations}
+                  className="btn-secondary-custom btn-xs-custom"
+                  title="Re-run live connection checks"
+                >
+                  <RefreshCw size={12} className={refreshingIntegrations ? 'spin' : ''} /> Probe
+                </button>
+              </div>
               <h2>Connected services</h2>
               <div className="summary-row">
                 <span>Database</span>
-                <strong>{integrations.database?.dialect === 'postgresql' ? 'Supabase SSL' : 'SQLite (Local)'}</strong>
+                <strong>
+                  {integrations.database?.dialect === 'postgresql' ? 'Supabase SSL' : 'SQLite'}{' '}
+                  ({integrations.database?.connected ? `${integrations.database?.latency_ms ?? 0} ms` : 'Offline'})
+                </strong>
               </div>
               <div className="summary-row">
                 <span>Benchmarks</span>
@@ -206,16 +268,51 @@ export default function Dashboard({ user, onStartEvaluation, onViewReport, onNav
               </div>
               <div className="summary-row">
                 <span>Policy import</span>
-                <strong>{integrations.policy_import?.formats?.join(' / ') || 'JSON / CSV'}</strong>
+                <strong>{integrations.policy_import?.formats?.join(' / ') || 'JSON / CSV / INF'}</strong>
               </div>
               <div className="summary-row">
                 <span>REST API</span>
                 <strong>{integrations.openapi?.docs_url || '/api/docs'}</strong>
               </div>
               <div className="summary-row">
-                <span>Breached check</span>
-                <strong>{integrations.hibp ? 'HIBP API (k-anonymity)' : 'Local dictionary'}</strong>
+                <span>HIBP API</span>
+                <strong style={{ color: integrations.hibp?.online ? 'var(--color-pass)' : 'var(--color-fail)' }}>
+                  {integrations.hibp?.online
+                    ? `Online (${integrations.hibp?.latency_ms ?? 0} ms)`
+                    : 'Offline'}
+                </strong>
               </div>
+
+              <form onSubmit={handleHibpTest} className="hibp-live-form">
+                <label className="hibp-live-label">
+                  <ShieldAlert size={13} /> Live HIBP k-anonymity test
+                </label>
+                <div className="hibp-live-row">
+                  <input
+                    type="password"
+                    value={hibpPassword}
+                    onChange={(e) => setHibpPassword(e.target.value)}
+                    placeholder="Test a password..."
+                    className="sec-input"
+                  />
+                  <button
+                    type="submit"
+                    disabled={hibpTesting || !hibpPassword}
+                    className="btn-secondary-custom btn-sm-custom"
+                  >
+                    {hibpTesting ? '...' : 'Check'}
+                  </button>
+                </div>
+                {hibpResult && (
+                  <div className={`hibp-live-result ${hibpResult.breached ? 'is-breached' : 'is-safe'}`}>
+                    {!hibpResult.reachable
+                      ? 'HIBP API unreachable'
+                      : hibpResult.breached
+                        ? `Breached (${hibpResult.breach_count.toLocaleString()} hits) · prefix ${hibpResult.prefix_sent} · ${hibpResult.latency_ms} ms`
+                        : `Not found in HIBP · prefix ${hibpResult.prefix_sent} · ${hibpResult.latency_ms} ms`}
+                  </div>
+                )}
+              </form>
             </div>
           )}
         </aside>

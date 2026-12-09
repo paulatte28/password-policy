@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   ArrowLeft,
   Download,
@@ -8,13 +8,75 @@ import {
   CheckCircle,
   AlertOctagon,
   AlertTriangle,
+  MessageSquare,
+  Send,
+  BellRing,
 } from 'lucide-react';
 import { api } from '../api';
 
-export default function EvaluationReportView({ report, onBack, onCompare }) {
+export default function EvaluationReportView({ report, user, onBack, onCompare, onNotifySuccess }) {
   const [filter, setFilter] = useState('ALL');
+  const [feedbacks, setFeedbacks] = useState([]);
+  const [feedbackStatus, setFeedbackStatus] = useState(
+    user?.role === 'Auditor' ? 'Needs Revision' : 'Addressed'
+  );
+  const [feedbackComment, setFeedbackComment] = useState('');
+  const [submittingFeedback, setSubmittingFeedback] = useState(false);
+  const [notifyingAdmin, setNotifyingAdmin] = useState(false);
+  const [actionNotice, setActionNotice] = useState('');
+
+  useEffect(() => {
+    if (report?.id) {
+      api.getReportFeedback(report.id).then(setFeedbacks).catch(() => setFeedbacks([]));
+    } else {
+      setFeedbacks([]);
+    }
+    setActionNotice('');
+  }, [report?.id]);
 
   if (!report) return null;
+
+  const isAuditor = user?.role === 'Auditor' || user?.role === 'Viewer';
+  const isAnalyst = user?.role === 'Security Analyst';
+
+  async function handleSubmitFeedback(e) {
+    e.preventDefault();
+    if (!report.id || !feedbackComment.trim()) return;
+    setSubmittingFeedback(true);
+    try {
+      const created = await api.addReportFeedback(report.id, feedbackStatus, feedbackComment.trim());
+      setFeedbacks((prev) => [created, ...prev]);
+      setFeedbackComment('');
+      setActionNotice(
+        isAuditor
+          ? 'Feedback submitted and Security Analyst notified.'
+          : 'Response posted and Auditor notified.'
+      );
+      onNotifySuccess?.();
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      setSubmittingFeedback(false);
+    }
+  }
+
+  async function handleNotifyAdmin() {
+    setNotifyingAdmin(true);
+    try {
+      const res = await api.notifyAdmin({
+        report_id: report.id || null,
+        policy_name: report.policy_name,
+        compliance_score: report.overall_compliance_score,
+        message: `Evaluated under ${report.standard_name} (${report.overall_compliance_score}%, Grade ${report.grade_letter}).`,
+      });
+      setActionNotice(res.message || 'Administrator notified.');
+      onNotifySuccess?.();
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      setNotifyingAdmin(false);
+    }
+  }
 
   const findings = report.findings || [];
   const filteredFindings = findings.filter((f) => filter === 'ALL' || f.status === filter);
@@ -46,21 +108,40 @@ export default function EvaluationReportView({ report, onBack, onCompare }) {
 
   return (
     <div className="workspace-page">
-      <div className="no-print" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px', marginBottom: '24px' }}>
-        <button onClick={onBack} className="btn-secondary-custom" style={{ padding: '8px 16px', fontSize: '0.85rem' }}>
+      <div className="no-print report-toolbar">
+        <button onClick={onBack} className="btn-secondary-custom">
           <ArrowLeft size={16} /> All reports
         </button>
-        <div style={{ display: 'flex', gap: '10px' }}>
+        <div className="report-toolbar-actions">
+          {isAnalyst && (
+            <button
+              type="button"
+              onClick={handleNotifyAdmin}
+              disabled={notifyingAdmin}
+              className="btn-secondary-custom"
+            >
+              <BellRing size={16} /> {notifyingAdmin ? 'Notifying...' : 'Notify Admin'}
+            </button>
+          )}
           {report.id && (
-            <button onClick={() => api.downloadReportCsv(report.id).catch((err) => alert(err.message))} className="btn-secondary-custom" style={{ padding: '8px 16px', fontSize: '0.85rem' }}>
+            <button
+              onClick={() => api.downloadReportCsv(report.id).catch((err) => alert(err.message))}
+              className="btn-secondary-custom"
+            >
               <Download size={16} /> Export CSV
             </button>
           )}
-          <button onClick={() => window.print()} className="btn-cyan-custom" style={{ padding: '8px 18px', fontSize: '0.85rem' }}>
+          <button onClick={() => window.print()} className="btn-cyan-custom">
             <Printer size={16} /> Print / Save PDF
           </button>
         </div>
       </div>
+
+      {actionNotice && (
+        <div className="no-print status-banner status-banner-success" style={{ marginBottom: '20px' }}>
+          {actionNotice}
+        </div>
+      )}
 
       <div className="sec-card" style={{ marginBottom: '28px', position: 'relative', overflow: 'hidden' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '24px', marginBottom: '24px' }}>
@@ -232,6 +313,97 @@ export default function EvaluationReportView({ report, onBack, onCompare }) {
           );
         })}
       </div>
+
+      {report.id && (
+        <section className="sec-card feedback-section">
+          <div className="feedback-header">
+            <div>
+              <h2 style={{ fontSize: '1.25rem', fontWeight: 800, display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <MessageSquare size={18} /> Auditor Review &amp; Feedback
+              </h2>
+              <p style={{ color: 'var(--text-muted)', fontSize: '0.84rem', marginTop: '4px' }}>
+                {isAuditor
+                  ? 'Leave read-only audit feedback to notify the Security Analyst.'
+                  : isAnalyst
+                    ? 'View auditor feedback and reply once an auditor has reviewed this report.'
+                    : 'Read-only view of auditor review comments and analyst responses.'}
+              </p>
+            </div>
+          </div>
+
+          {(isAuditor || (isAnalyst && feedbacks.some((fb) => fb.author_role === 'Auditor'))) && (
+            <form onSubmit={handleSubmitFeedback} className="no-print feedback-form">
+              <div className="feedback-form-row">
+                <select
+                  value={feedbackStatus}
+                  onChange={(e) => setFeedbackStatus(e.target.value)}
+                  className="sec-input"
+                  style={{ maxWidth: '210px' }}
+                >
+                  {isAuditor ? (
+                    <>
+                      <option value="Approved">Approved</option>
+                      <option value="Needs Revision">Needs Revision</option>
+                      <option value="Flagged">Flagged</option>
+                      <option value="Comment">General Comment</option>
+                    </>
+                  ) : (
+                    <>
+                      <option value="Addressed">Addressed</option>
+                      <option value="Comment">Response / Note</option>
+                    </>
+                  )}
+                </select>
+                <textarea
+                  value={feedbackComment}
+                  onChange={(e) => setFeedbackComment(e.target.value)}
+                  placeholder={
+                    isAuditor
+                      ? 'Write your audit review or feedback for the Security Analyst...'
+                      : 'Reply to auditor feedback or note corrective actions taken...'
+                  }
+                  rows={2}
+                  className="sec-input"
+                  required
+                />
+                <button
+                  type="submit"
+                  disabled={submittingFeedback || !feedbackComment.trim()}
+                  className="btn-cyan-custom"
+                >
+                  <Send size={15} /> {submittingFeedback ? 'Sending...' : isAuditor ? 'Send to Analyst' : 'Reply to Auditor'}
+                </button>
+              </div>
+            </form>
+          )}
+
+          {feedbacks.length === 0 ? (
+            <p style={{ color: 'var(--text-muted)', fontSize: '0.88rem', marginTop: '12px' }}>
+              No auditor feedback on this report yet.
+            </p>
+          ) : (
+            <div className="feedback-list">
+              {feedbacks.map((fb) => (
+                <div key={fb.id} className="feedback-item">
+                  <div className="feedback-item-head">
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                      <strong>{fb.author_name}</strong>
+                      <span className="feedback-role-pill">{fb.author_role}</span>
+                      <span className={`feedback-status-pill status-${fb.status.toLowerCase().replace(/\s+/g, '-')}`}>
+                        {fb.status}
+                      </span>
+                    </div>
+                    <small style={{ color: 'var(--text-muted)' }}>
+                      {new Date(fb.created_at).toLocaleString()}
+                    </small>
+                  </div>
+                  <p className="feedback-item-body">{fb.comment}</p>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
     </div>
   );
 }

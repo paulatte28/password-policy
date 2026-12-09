@@ -1,0 +1,2 @@
+name,description,min_length,max_length,require_uppercase,require_lowercase,require_digit,require_special,min_categories,max_failed_attempts,lockout_duration_min,lockout_reset_min,max_password_age_days,min_password_age_days,password_history_count,disallow_common,disallow_username,require_mfa
+Legacy Weak Policy (CSV Bad),Insecure policy with short length and no lockout or MFA,6,16,false,true,true,false,2,0,0,0,30,0,0,false,false,false

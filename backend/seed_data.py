@@ -1,8 +1,8 @@
 import datetime
 import os
 from sqlalchemy.orm import Session
-from backend.models import User, PolicySetting, StandardDefinition
-from backend.auth import hash_password, verify_password
+from backend.models import User, PolicySetting, StandardDefinition, LoginState, PasswordHistory, UserSession
+from backend.auth import hash_password
 
 def seed_database(db: Session):
     # Migrate any legacy "Viewer" role records to "Auditor".
@@ -12,31 +12,48 @@ def seed_database(db: Session):
     if legacy_viewers:
         db.commit()
 
-    # Disable accounts that still have the publicly documented demo passwords.
-    for email, password in (
-        ("admin@passwordpolicy.local", "Admin@123456"),
-        ("analyst@passwordpolicy.local", "Analyst@123456"),
-        ("viewer@passwordpolicy.local", "Viewer@123456"),
-    ):
-        demo = db.query(User).filter(User.email == email).first()
-        if demo and verify_password(password, demo.hashed_password):
-            demo.is_active = False
-    db.commit()
+    # Remove all legacy .local demo accounts so only clean accounts exist.
+    legacy_local_users = db.query(User).filter(User.email.ilike("%@passwordpolicy.local")).all()
+    if legacy_local_users:
+        legacy_ids = [u.id for u in legacy_local_users]
+        db.query(UserSession).filter(UserSession.user_id.in_(legacy_ids)).delete(synchronize_session=False)
+        db.query(PasswordHistory).filter(PasswordHistory.user_id.in_(legacy_ids)).delete(synchronize_session=False)
+        db.query(LoginState).filter(LoginState.user_id.in_(legacy_ids)).delete(synchronize_session=False)
+        db.query(User).filter(User.id.in_(legacy_ids)).delete(synchronize_session=False)
+        db.commit()
 
-    # Initial administrator is supplied privately through environment variables.
-    email = os.getenv("BOOTSTRAP_ADMIN_EMAIL", "").strip().lower()
-    password = os.getenv("BOOTSTRAP_ADMIN_PASSWORD", "")
-    if email and password and not db.query(User).filter(User.role == "Administrator", User.is_active == True).first():
+    # Bootstrap initial accounts from private environment variables if configured.
+    bootstrap_specs = [
+        ("BOOTSTRAP_ADMIN_EMAIL", "BOOTSTRAP_ADMIN_PASSWORD", "Administrator", "Kristine Paula S. Coretico", "Systems Administration & Security Unit"),
+        ("BOOTSTRAP_ANALYST_EMAIL", "BOOTSTRAP_ANALYST_PASSWORD", "Security Analyst", "Alex Vance", "IT Security & Assurance"),
+        ("BOOTSTRAP_AUDITOR_EMAIL", "BOOTSTRAP_AUDITOR_PASSWORD", "Auditor", "Jordan Lee", "IT Audit & Compliance"),
+    ]
+    for email_var, pass_var, role_name, default_name, default_dept in bootstrap_specs:
+        email = os.getenv(email_var, "").strip().lower()
+        password = os.getenv(pass_var, "")
+        if not email or not password:
+            continue
+        has_active_role = db.query(User).filter(User.role == role_name, User.is_active == True).first()
+        if has_active_role:
+            continue
         if len(password) < 15 or len(password.encode("utf-8")) > 72:
-            raise RuntimeError("BOOTSTRAP_ADMIN_PASSWORD must be 15-72 UTF-8 bytes")
-        admin = db.query(User).filter(User.email == email).first()
-        if admin is None:
-            admin = User(email=email, full_name="Administrator", role="Administrator", hashed_password=hash_password(password), is_active=True)
-            db.add(admin)
+            raise RuntimeError(f"{pass_var} must be 15-72 UTF-8 bytes")
+        account = db.query(User).filter(User.email == email).first()
+        if account is None:
+            account = User(
+                email=email,
+                full_name=default_name,
+                role=role_name,
+                department=default_dept,
+                hashed_password=hash_password(password),
+                is_active=True,
+            )
+            db.add(account)
         else:
-            admin.hashed_password = hash_password(password)
-            admin.role = "Administrator"
-            admin.is_active = True
+            account.hashed_password = hash_password(password)
+            account.role = role_name
+            account.department = account.department or default_dept
+            account.is_active = True
         db.commit()
 
     # 2. Seed Standards

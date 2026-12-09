@@ -20,6 +20,7 @@ class UserResponse(BaseModel):
     department: Optional[str] = None
     is_active: bool
     created_at: datetime
+    temporary_password: Optional[str] = None
 
     class Config:
         from_attributes = True
@@ -29,7 +30,10 @@ class UserCreate(BaseModel):
     full_name: str
     role: str = "Auditor" # Administrator, Security Analyst, Auditor
     department: Optional[str] = None
-    password: str
+    password: Optional[str] = None
+
+class ProfileUpdate(BaseModel):
+    full_name: str = Field(..., min_length=1, max_length=255)
 
 class UserUpdate(BaseModel):
     full_name: Optional[str] = None
@@ -125,3 +129,49 @@ class AuditLogResponse(BaseModel):
 
     class Config:
         from_attributes = True
+
+
+class FeedbackCreate(BaseModel):
+    status: str = "Comment"
+    comment: str = Field(..., min_length=1, max_length=2000)
+
+
+class FeedbackResponse(BaseModel):
+    id: int
+    report_id: int
+    author_id: int
+    author_name: str
+    author_role: str
+    status: str
+    comment: str
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class NotifyAdminRequest(BaseModel):
+    report_id: Optional[int] = None
+    policy_name: str
+    message: Optional[str] = None
+    compliance_score: Optional[float] = None
+
+
+class NotificationResponse(BaseModel):
+    id: int
+    recipient_user_id: int
+    sender_name: str
+    sender_role: str
+    title: str
+    message: str
+    category: str
+    report_id: Optional[int] = None
+    is_read: bool
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class HibpTestRequest(BaseModel):
+    password: str = Field(..., min_length=1, max_length=256)

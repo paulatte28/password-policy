@@ -1,0 +1,2 @@
+name,description,min_length,max_length,require_uppercase,require_lowercase,require_digit,require_special,min_categories,max_failed_attempts,lockout_duration_min,lockout_reset_min,max_password_age_days,min_password_age_days,password_history_count,disallow_common,disallow_username,require_mfa
+Hardened Enterprise Policy (CSV Good),NIST-aligned policy with lockout and MFA,14,128,true,true,true,true,3,5,15,15,0,1,10,true,true,true

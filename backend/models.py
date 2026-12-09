@@ -142,3 +142,31 @@ class UserSession(Base):
     id = Column(String(64), primary_key=True)
     user_id = Column(Integer, index=True, nullable=False)
     expires_at = Column(DateTime, nullable=False)
+
+
+class ReportFeedback(Base):
+    __tablename__ = "report_feedbacks"
+
+    id = Column(Integer, primary_key=True, index=True)
+    report_id = Column(Integer, index=True, nullable=False)
+    author_id = Column(Integer, nullable=False)
+    author_name = Column(String(255), nullable=False)
+    author_role = Column(String(50), nullable=False)
+    status = Column(String(50), nullable=False, default="Comment") # Approved, Needs Revision, Flagged, Addressed, Comment
+    comment = Column(Text, nullable=False)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, index=True)
+
+
+class Notification(Base):
+    __tablename__ = "notifications"
+
+    id = Column(Integer, primary_key=True, index=True)
+    recipient_user_id = Column(Integer, index=True, nullable=False)
+    sender_name = Column(String(255), nullable=False)
+    sender_role = Column(String(50), nullable=False)
+    title = Column(String(255), nullable=False)
+    message = Column(Text, nullable=False)
+    category = Column(String(50), nullable=False, default="info") # feedback, activation_request, policy_activated, info
+    report_id = Column(Integer, nullable=True)
+    is_read = Column(Boolean, default=False, nullable=False)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, index=True)

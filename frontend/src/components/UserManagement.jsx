@@ -1,13 +1,13 @@
 import React, { useState, useEffect } from 'react';
-import { UserPlus } from 'lucide-react';
+import { UserPlus, KeyRound, UserX, UserCheck, Copy, Check, RefreshCw } from 'lucide-react';
 import { api } from '../api';
 
 export default function UserManagement() {
   const [users, setUsers] = useState([]);
   const [showCreateModal, setShowCreateModal] = useState(false);
-  const [resetUser, setResetUser] = useState(null);
-  const [resetPassword, setResetPassword] = useState('');
-  const [demoResult, setDemoResult] = useState(null);
+  const [resetTarget, setResetTarget] = useState(null);
+  const [credentialsModal, setCredentialsModal] = useState(null);
+  const [copiedKey, setCopiedKey] = useState('');
   const [demoError, setDemoError] = useState('');
   const [seedingDemo, setSeedingDemo] = useState(false);
   const [newUser, setNewUser] = useState({
@@ -15,7 +15,6 @@ export default function UserManagement() {
     full_name: '',
     role: 'Security Analyst',
     department: 'IT Security',
-    password: '',
   });
   const [error, setError] = useState('');
 
@@ -32,20 +31,42 @@ export default function UserManagement() {
     }
   }
 
+  async function copyText(key, text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey(''), 2000);
+    } catch {
+      // Fallback ignored if clipboard permission denied
+    }
+  }
+
   async function handleCreateUser(e) {
     e.preventDefault();
     try {
       setError('');
-      await api.createUser(newUser);
+      const created = await api.createUser(newUser);
       setShowCreateModal(false);
       setNewUser({
         email: '',
         full_name: '',
         role: 'Security Analyst',
         department: 'IT Security',
-        password: '',
       });
-      loadUsers();
+      await loadUsers();
+      if (created.temporary_password) {
+        setCredentialsModal({
+          title: 'Account created',
+          subtitle: 'Copy this one-time temporary password now. The user will be required to set their own password on first sign-in.',
+          items: [
+            {
+              email: created.email,
+              role: created.role,
+              temporary_password: created.temporary_password,
+            },
+          ],
+        });
+      }
     } catch (err) {
       setError(err.message);
     }
@@ -60,13 +81,23 @@ export default function UserManagement() {
     }
   }
 
-  async function handleResetPassword(e) {
-    e.preventDefault();
+  async function handleConfirmResetPassword() {
+    if (!resetTarget) return;
     try {
       setError('');
-      await api.updateUser(resetUser.id, { password: resetPassword });
-      setResetUser(null);
-      setResetPassword('');
+      const res = await api.resetUserPassword(resetTarget.id);
+      setResetTarget(null);
+      setCredentialsModal({
+        title: `Password reset for ${res.full_name}`,
+        subtitle: 'Active sessions have been signed out. Copy this one-time temporary password and share it privately.',
+        items: [
+          {
+            email: res.email,
+            role: res.role,
+            temporary_password: res.temporary_password,
+          },
+        ],
+      });
     } catch (err) {
       setError(err.message);
     }
@@ -77,13 +108,23 @@ export default function UserManagement() {
     setDemoError('');
     try {
       const res = await api.seedDemoUsers();
-      setDemoResult(res);
       await loadUsers();
+      setCredentialsModal({
+        title: 'Core role accounts provisioned',
+        subtitle: 'Old accounts were removed. These one-time temporary passwords are shown once—copy them now. Each user must change their password on first sign-in.',
+        items: res.created || [],
+      });
     } catch (err) {
       setDemoError(err.message);
     } finally {
       setSeedingDemo(false);
     }
+  }
+
+  function getRolePillClass(role) {
+    if (role === 'Administrator') return 'role-pill role-pill--admin';
+    if (role === 'Security Analyst') return 'role-pill role-pill--analyst';
+    return 'role-pill role-pill--auditor';
   }
 
   return (
@@ -103,7 +144,7 @@ export default function UserManagement() {
             className="btn-secondary-custom"
             style={{ padding: '10px 16px', fontSize: '0.85rem' }}
           >
-            {seedingDemo ? 'Creating...' : 'Create demo accounts'}
+            <RefreshCw size={15} /> {seedingDemo ? 'Provisioning...' : 'Reset to 3 core accounts'}
           </button>
           <button
             onClick={() => setShowCreateModal(true)}
@@ -139,16 +180,7 @@ export default function UserManagement() {
                 <td style={{ padding: '14px 20px', fontWeight: 600, color: 'var(--text-primary)' }}>{u.full_name}</td>
                 <td style={{ padding: '14px 20px', color: 'var(--text-secondary)' }}>{u.email}</td>
                 <td style={{ padding: '14px 20px' }}>
-                  <span
-                    style={{
-                      fontSize: '0.75rem',
-                      fontWeight: 700,
-                      color: u.role === 'Administrator' ? 'var(--primary)' : u.role === 'Security Analyst' ? 'var(--accent-cyan)' : 'var(--text-secondary)',
-                      background: 'var(--bg-inset)',
-                      padding: '3px 10px',
-                      borderRadius: '4px',
-                    }}
-                  >
+                  <span className={getRolePillClass(u.role)}>
                     {u.role}
                   </span>
                 </td>
@@ -157,23 +189,27 @@ export default function UserManagement() {
                   {u.is_active ? <span className="badge-pass">Active</span> : <span className="badge-fail">Inactive</span>}
                 </td>
                 <td style={{ padding: '14px 20px', textAlign: 'right' }}>
-                  <button
-                    onClick={() => toggleStatus(u)}
-                    className="btn-secondary-custom"
-                    style={{ padding: '4px 10px', fontSize: '0.75rem' }}
-                  >
-                    {u.is_active ? 'Deactivate' : 'Activate'}
-                  </button>
-                  <button
-                    onClick={() => {
-                      setError('');
-                      setResetUser(u);
-                    }}
-                    className="btn-secondary-custom"
-                    style={{ padding: '4px 10px', fontSize: '0.75rem', marginLeft: 6 }}
-                  >
-                    Reset password
-                  </button>
+                  <div className="table-actions">
+                    <button
+                      type="button"
+                      onClick={() => toggleStatus(u)}
+                      className="btn-secondary-custom btn-xs-custom"
+                    >
+                      {u.is_active ? <UserX size={13} /> : <UserCheck size={13} />}
+                      {u.is_active ? 'Deactivate' : 'Activate'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setError('');
+                        setResetTarget(u);
+                      }}
+                      className="btn-secondary-custom btn-xs-custom"
+                    >
+                      <KeyRound size={13} />
+                      Reset password
+                    </button>
+                  </div>
                 </td>
               </tr>
             ))}
@@ -181,33 +217,40 @@ export default function UserManagement() {
         </table>
       </div>
 
-      {demoResult && (
+      {credentialsModal && (
         <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.7)', display: 'grid', placeItems: 'center', zIndex: 100, padding: 20 }}>
           <div className="sec-card" style={{ maxWidth: 620, width: '100%', padding: 28, maxHeight: '90vh', overflowY: 'auto' }}>
-            <h3 style={{ marginBottom: 8 }}>Demo accounts</h3>
+            <h3 style={{ marginBottom: 8 }}>{credentialsModal.title}</h3>
             <p style={{ color: 'var(--text-secondary)', fontSize: '0.87rem', marginBottom: 18 }}>
-              These temporary passwords are shown once. Keep them private. Each demo user must change their password after signing in.
+              {credentialsModal.subtitle}
             </p>
-            {demoResult.created.length ? (
-              demoResult.created.map((acc) => (
+            {credentialsModal.items.length ? (
+              credentialsModal.items.map((acc) => (
                 <div key={acc.email} style={{ borderTop: '1px solid var(--border-subtle)', padding: '12px 0' }}>
-                  <strong>{acc.role}</strong>
-                  <div style={{ fontSize: '0.85rem', marginTop: 4 }}>{acc.email}</div>
-                  <code style={{ display: 'block', overflowWrap: 'anywhere', marginTop: 6, padding: 9, background: 'var(--bg-inset)', borderRadius: 6 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                    <div>
+                      <strong>{acc.role}</strong>
+                      <div style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', marginTop: 2 }}>{acc.email}</div>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn-secondary-custom btn-xs-custom"
+                      onClick={() => copyText(acc.email, `Email: ${acc.email}\nTemporary Password: ${acc.temporary_password}`)}
+                    >
+                      {copiedKey === acc.email ? <Check size={13} /> : <Copy size={13} />}
+                      {copiedKey === acc.email ? 'Copied' : 'Copy'}
+                    </button>
+                  </div>
+                  <code style={{ display: 'block', overflowWrap: 'anywhere', marginTop: 8, padding: 10, background: 'var(--bg-inset)', borderRadius: 6, fontSize: '0.85rem' }}>
                     {acc.temporary_password}
                   </code>
                 </div>
               ))
             ) : (
-              <p>No new accounts were created.</p>
-            )}
-            {demoResult.skipped.length > 0 && (
-              <p style={{ color: 'var(--text-muted)', fontSize: '0.82rem', marginTop: 14 }}>
-                Already set up or changed: {demoResult.skipped.join(', ')}. Use “Reset password” if you need a new temporary password for one of them.
-              </p>
+              <p>No accounts were updated.</p>
             )}
             <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 20 }}>
-              <button className="btn-cyan-custom" onClick={() => setDemoResult(null)}>
+              <button className="btn-cyan-custom" onClick={() => setCredentialsModal(null)}>
                 Done
               </button>
             </div>
@@ -215,43 +258,31 @@ export default function UserManagement() {
         </div>
       )}
 
-      {resetUser && (
+      {resetTarget && (
         <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.7)', display: 'grid', placeItems: 'center', zIndex: 100, padding: 20 }}>
-          <form onSubmit={handleResetPassword} className="sec-card" style={{ maxWidth: 440, width: '100%', padding: 28 }}>
-            <h3 style={{ marginBottom: 10 }}>Reset password for {resetUser.full_name}</h3>
-            <p style={{ color: 'var(--text-secondary)', marginBottom: 16 }}>
-              Their current sessions will end. Give them the new password privately.
+          <div className="sec-card" style={{ maxWidth: 440, width: '100%', padding: 28 }}>
+            <h3 style={{ marginBottom: 10 }}>Reset password for {resetTarget.full_name}?</h3>
+            <p style={{ color: 'var(--text-secondary)', fontSize: '0.88rem', marginBottom: 16 }}>
+              This will end their active sessions and generate a new one-time temporary password that you can copy once.
             </p>
             {error && (
-              <p role="alert" style={{ color: 'var(--color-fail)' }}>
+              <p role="alert" style={{ color: 'var(--color-fail)', marginBottom: 12 }}>
                 {error}
               </p>
             )}
-            <input
-              type="password"
-              className="sec-input"
-              autoComplete="new-password"
-              required
-              value={resetPassword}
-              onChange={(e) => setResetPassword(e.target.value)}
-              placeholder="New password"
-            />
             <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end', marginTop: 18 }}>
               <button
                 type="button"
                 className="btn-secondary-custom"
-                onClick={() => {
-                  setResetUser(null);
-                  setResetPassword('');
-                }}
+                onClick={() => setResetTarget(null)}
               >
                 Cancel
               </button>
-              <button type="submit" className="btn-cyan-custom">
-                Reset password
+              <button type="button" className="btn-cyan-custom" onClick={handleConfirmResetPassword}>
+                Generate temporary password
               </button>
             </div>
-          </form>
+          </div>
         </div>
       )}
 
@@ -260,7 +291,7 @@ export default function UserManagement() {
           <div className="sec-card" style={{ maxWidth: '480px', width: '100%', padding: '28px' }}>
             <h3 style={{ fontSize: '1.3rem', fontWeight: 700, marginBottom: '6px' }}>Create New User</h3>
             <p style={{ color: 'var(--text-muted)', fontSize: '0.82rem', marginBottom: '20px' }}>
-              Add a staff user with specific role permissions.
+              Provision a staff profile. A policy-compliant temporary password will be generated automatically for first sign-in.
             </p>
             {error && (
               <div style={{ background: 'rgba(244,63,94,0.15)', border: '1px solid var(--color-fail)', padding: '10px', borderRadius: 'var(--radius-sm)', color: 'var(--color-fail)', fontSize: '0.85rem', marginBottom: '16px' }}>
@@ -274,7 +305,7 @@ export default function UserManagement() {
               </div>
               <div>
                 <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', display: 'block', marginBottom: '4px' }}>Email Address</label>
-                <input type="email" required value={newUser.email} onChange={(e) => setNewUser({ ...newUser, email: e.target.value })} className="sec-input" placeholder="e.g. maria@passwordpolicy.local" />
+                <input type="email" required value={newUser.email} onChange={(e) => setNewUser({ ...newUser, email: e.target.value })} className="sec-input" placeholder="e.g. maria@secpolicy.org" />
               </div>
               <div>
                 <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', display: 'block', marginBottom: '4px' }}>Role</label>
@@ -287,10 +318,6 @@ export default function UserManagement() {
               <div>
                 <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', display: 'block', marginBottom: '4px' }}>Department</label>
                 <input type="text" value={newUser.department} onChange={(e) => setNewUser({ ...newUser, department: e.target.value })} className="sec-input" placeholder="e.g. IT Audit & Compliance" />
-              </div>
-              <div>
-                <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', display: 'block', marginBottom: '4px' }}>Password</label>
-                <input type="password" required value={newUser.password} onChange={(e) => setNewUser({ ...newUser, password: e.target.value })} className="sec-input" placeholder="Temporary password" />
               </div>
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '12px' }}>
                 <button type="button" onClick={() => setShowCreateModal(false)} className="btn-secondary-custom">
