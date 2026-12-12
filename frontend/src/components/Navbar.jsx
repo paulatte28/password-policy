@@ -10,6 +10,7 @@ import {
   KeyRound,
   LogOut,
   Bell,
+  Archive,
 } from 'lucide-react';
 
 export default function Navbar({
@@ -51,6 +52,7 @@ export default function Navbar({
     ...(isReadOnly ? [] : [['evaluate', 'Policy editor', ClipboardList]]),
     ['history', 'Reports', History],
     ['compare', 'Compare reports', GitCompare],
+    ['archive', 'Archive', Archive],
   ];
 
   const adminItems = [

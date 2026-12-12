@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   ArrowLeft,
   Download,
@@ -11,33 +11,86 @@ import {
   MessageSquare,
   Send,
   BellRing,
+  Edit3,
+  ShieldAlert,
+  CheckCheck,
+  Archive,
+  RotateCcw,
 } from 'lucide-react';
 import { api } from '../api';
 
-export default function EvaluationReportView({ report, user, onBack, onCompare, onNotifySuccess }) {
+export default function EvaluationReportView({
+  report,
+  user,
+  onBack,
+  onCompare,
+  onNotifySuccess,
+  onRevisePolicy,
+  onViewReport,
+}) {
   const [filter, setFilter] = useState('ALL');
   const [feedbacks, setFeedbacks] = useState([]);
+  const [reviewStatus, setReviewStatus] = useState(report?.review_status || 'Pending Review');
+  const [isArchived, setIsArchived] = useState(Boolean(report?.is_archived));
   const [feedbackStatus, setFeedbackStatus] = useState(
     user?.role === 'Auditor' ? 'Needs Revision' : 'Addressed'
   );
   const [feedbackComment, setFeedbackComment] = useState('');
   const [submittingFeedback, setSubmittingFeedback] = useState(false);
   const [notifyingAdmin, setNotifyingAdmin] = useState(false);
+  const [archiving, setArchiving] = useState(false);
   const [actionNotice, setActionNotice] = useState('');
+  const feedbackInputRef = useRef(null);
 
   useEffect(() => {
+    setReviewStatus(report?.review_status || 'Pending Review');
+    setIsArchived(Boolean(report?.is_archived));
     if (report?.id) {
       api.getReportFeedback(report.id).then(setFeedbacks).catch(() => setFeedbacks([]));
     } else {
       setFeedbacks([]);
     }
     setActionNotice('');
-  }, [report?.id]);
+  }, [report?.id, report?.review_status, report?.is_archived]);
 
   if (!report) return null;
 
   const isAuditor = user?.role === 'Auditor' || user?.role === 'Viewer';
   const isAnalyst = user?.role === 'Security Analyst';
+  const canArchive = isAnalyst || user?.role === 'Administrator';
+  const isRejectedOrFlagged = reviewStatus === 'Needs Revision' || reviewStatus === 'Flagged';
+  const statusSlug = reviewStatus.toLowerCase().replace(/\s+/g, '-');
+
+  async function handleToggleArchive() {
+    if (!report?.id) return;
+    setArchiving(true);
+    try {
+      if (isArchived) {
+        await api.restoreReport(report.id);
+        setIsArchived(false);
+        setActionNotice('Report restored to active reports.');
+      } else {
+        await api.archiveReport(report.id);
+        setIsArchived(true);
+        setActionNotice('Report archived.');
+      }
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      setArchiving(false);
+    }
+  }
+
+  function prepareQuickReply(status, defaultComment = '') {
+    setFeedbackStatus(status);
+    if (!feedbackComment.trim() && defaultComment) {
+      setFeedbackComment(defaultComment);
+    }
+    setTimeout(() => {
+      feedbackInputRef.current?.focus();
+      feedbackInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 50);
+  }
 
   async function handleSubmitFeedback(e) {
     e.preventDefault();
@@ -46,10 +99,15 @@ export default function EvaluationReportView({ report, user, onBack, onCompare, 
     try {
       const created = await api.addReportFeedback(report.id, feedbackStatus, feedbackComment.trim());
       setFeedbacks((prev) => [created, ...prev]);
+      if (isAuditor && ['Approved', 'Needs Revision', 'Flagged'].includes(feedbackStatus)) {
+        setReviewStatus(feedbackStatus);
+      } else if (isAnalyst && feedbackStatus === 'Addressed') {
+        setReviewStatus('Addressed');
+      }
       setFeedbackComment('');
       setActionNotice(
         isAuditor
-          ? 'Feedback submitted and Security Analyst notified.'
+          ? `Feedback (${feedbackStatus}) submitted and Security Analyst notified.`
           : 'Response posted and Auditor notified.'
       );
       onNotifySuccess?.();
@@ -113,12 +171,26 @@ export default function EvaluationReportView({ report, user, onBack, onCompare, 
           <ArrowLeft size={16} /> All reports
         </button>
         <div className="report-toolbar-actions">
+          {isAnalyst && isRejectedOrFlagged && onRevisePolicy && (
+            <button
+              type="button"
+              onClick={() => onRevisePolicy(report)}
+              className="btn-cyan-custom"
+            >
+              <Edit3 size={16} /> Revise Policy
+            </button>
+          )}
           {isAnalyst && (
             <button
               type="button"
               onClick={handleNotifyAdmin}
-              disabled={notifyingAdmin}
+              disabled={notifyingAdmin || isRejectedOrFlagged}
               className="btn-secondary-custom"
+              title={
+                isRejectedOrFlagged
+                  ? `Blocked: Report is marked "${reviewStatus}". Revise the policy or address auditor findings first.`
+                  : 'Notify Administrator for policy activation'
+              }
             >
               <BellRing size={16} /> {notifyingAdmin ? 'Notifying...' : 'Notify Admin'}
             </button>
@@ -129,6 +201,17 @@ export default function EvaluationReportView({ report, user, onBack, onCompare, 
               className="btn-secondary-custom"
             >
               <Download size={16} /> Export CSV
+            </button>
+          )}
+          {report.id && canArchive && (
+            <button
+              type="button"
+              onClick={handleToggleArchive}
+              disabled={archiving}
+              className="btn-secondary-custom"
+            >
+              {isArchived ? <RotateCcw size={16} /> : <Archive size={16} />}
+              {archiving ? 'Updating...' : isArchived ? 'Restore Report' : 'Archive'}
             </button>
           )}
           <button onClick={() => window.print()} className="btn-cyan-custom">
@@ -143,11 +226,71 @@ export default function EvaluationReportView({ report, user, onBack, onCompare, 
         </div>
       )}
 
+      {isRejectedOrFlagged && (
+        <div
+          className="no-print sec-card"
+          style={{
+            marginBottom: '20px',
+            borderLeft: '4px solid var(--color-fail)',
+            background: 'var(--color-fail-bg)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: '12px',
+            padding: '14px 18px',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', flex: 1 }}>
+            <ShieldAlert size={20} style={{ color: 'var(--color-fail)', flexShrink: 0, marginTop: '2px' }} />
+            <div>
+              <strong style={{ fontSize: '0.94rem', color: 'var(--text-primary)' }}>
+                Audit Status: {reviewStatus} — Activation Blocked
+              </strong>
+              <p style={{ fontSize: '0.84rem', color: 'var(--text-secondary)', marginTop: '2px', marginBottom: 0 }}>
+                {isAnalyst
+                  ? 'An Auditor marked this report as not ready for approval. Administrator activation requests are blocked until you revise the policy in the editor and re-evaluate, or address the auditor feedback below.'
+                  : isAuditor
+                    ? 'You marked this report as requiring changes. The Security Analyst has been notified to revise the policy and submit a new evaluation or response.'
+                    : 'This report was flagged by an Auditor and cannot be activated until the Security Analyst revises and resolves the findings.'}
+              </p>
+            </div>
+          </div>
+          {isAnalyst && onRevisePolicy && (
+            <button
+              type="button"
+              className="btn-cyan-custom btn-sm-custom"
+              onClick={() => onRevisePolicy(report)}
+            >
+              <Edit3 size={14} /> Revise Policy in Editor
+            </button>
+          )}
+        </div>
+      )}
+
       <div className="sec-card" style={{ marginBottom: '28px', position: 'relative', overflow: 'hidden' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '24px', marginBottom: '24px' }}>
           <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px', flexWrap: 'wrap' }}>
               <span className={riskBadgeClass}>{report.risk_level} Risk</span>
+              <span className={`feedback-status-pill status-${statusSlug}`}>
+                Review: {reviewStatus}
+              </span>
+              {isArchived && (
+                <span className="feedback-role-pill">
+                  Archived
+                </span>
+              )}
+              {report.parent_report_id && (
+                <button
+                  type="button"
+                  onClick={() => onViewReport?.(report.parent_report_id)}
+                  className="feedback-role-pill"
+                  style={{ border: 'none', cursor: 'pointer' }}
+                >
+                  Revised from Report #{report.parent_report_id}
+                </button>
+              )}
               <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>Benchmark: {report.standard_name}</span>
             </div>
             <h1 style={{ fontSize: '2.1rem', fontWeight: 800, marginBottom: '8px' }}>{report.policy_name}</h1>
@@ -317,17 +460,32 @@ export default function EvaluationReportView({ report, user, onBack, onCompare, 
       {report.id && (
         <section className="sec-card feedback-section">
           <div className="feedback-header">
-            <div>
-              <h2 style={{ fontSize: '1.25rem', fontWeight: 800, display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <MessageSquare size={18} /> Auditor Review &amp; Feedback
-              </h2>
-              <p style={{ color: 'var(--text-muted)', fontSize: '0.84rem', marginTop: '4px' }}>
-                {isAuditor
-                  ? 'Leave read-only audit feedback to notify the Security Analyst.'
-                  : isAnalyst
-                    ? 'View auditor feedback and reply once an auditor has reviewed this report.'
-                    : 'Read-only view of auditor review comments and analyst responses.'}
-              </p>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '12px' }}>
+              <div>
+                <h2 style={{ fontSize: '1.25rem', fontWeight: 800, display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <MessageSquare size={18} /> Auditor Review &amp; Feedback
+                  <span className={`feedback-status-pill status-${statusSlug}`}>
+                    {reviewStatus}
+                  </span>
+                </h2>
+                <p style={{ color: 'var(--text-muted)', fontSize: '0.84rem', marginTop: '4px' }}>
+                  {isAuditor
+                    ? 'Leave read-only audit feedback and set the report review status to notify the Security Analyst.'
+                    : isAnalyst
+                      ? 'View auditor feedback, revise the policy if needed, or reply once an auditor has reviewed this report.'
+                      : 'Read-only view of auditor review comments and analyst responses.'}
+                </p>
+              </div>
+              {isAnalyst && isRejectedOrFlagged && onRevisePolicy && (
+                <button
+                  type="button"
+                  className="no-print btn-secondary-custom btn-sm-custom"
+                  onClick={() => onRevisePolicy(report)}
+                  style={{ borderColor: 'var(--color-warning)', color: 'var(--color-warning)' }}
+                >
+                  <Edit3 size={14} /> Revise Policy in Editor
+                </button>
+              )}
             </div>
           </div>
 
@@ -355,6 +513,7 @@ export default function EvaluationReportView({ report, user, onBack, onCompare, 
                   )}
                 </select>
                 <textarea
+                  ref={feedbackInputRef}
                   value={feedbackComment}
                   onChange={(e) => setFeedbackComment(e.target.value)}
                   placeholder={
@@ -383,23 +542,83 @@ export default function EvaluationReportView({ report, user, onBack, onCompare, 
             </p>
           ) : (
             <div className="feedback-list">
-              {feedbacks.map((fb) => (
-                <div key={fb.id} className="feedback-item">
-                  <div className="feedback-item-head">
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                      <strong>{fb.author_name}</strong>
-                      <span className="feedback-role-pill">{fb.author_role}</span>
-                      <span className={`feedback-status-pill status-${fb.status.toLowerCase().replace(/\s+/g, '-')}`}>
-                        {fb.status}
-                      </span>
+              {feedbacks.map((fb) => {
+                const isAuditorRejection =
+                  fb.author_role === 'Auditor' &&
+                  (fb.status === 'Needs Revision' || fb.status === 'Flagged');
+                const isAnalystAddressed =
+                  fb.author_role === 'Security Analyst' && fb.status === 'Addressed';
+
+                return (
+                  <div key={fb.id} className="feedback-item">
+                    <div className="feedback-item-head">
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                        <strong>{fb.author_name}</strong>
+                        <span className="feedback-role-pill">{fb.author_role}</span>
+                        <span className={`feedback-status-pill status-${fb.status.toLowerCase().replace(/\s+/g, '-')}`}>
+                          {fb.status}
+                        </span>
+                      </div>
+                      <small style={{ color: 'var(--text-muted)' }}>
+                        {new Date(fb.created_at).toLocaleString()}
+                      </small>
                     </div>
-                    <small style={{ color: 'var(--text-muted)' }}>
-                      {new Date(fb.created_at).toLocaleString()}
-                    </small>
+                    <p className="feedback-item-body">{fb.comment}</p>
+                    <div className="no-print" style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '10px' }}>
+                      {isAnalyst && isAuditorRejection && (
+                        <>
+                          {onRevisePolicy && (
+                            <button
+                              type="button"
+                              className="btn-cyan-custom btn-xs-custom"
+                              onClick={() => onRevisePolicy(report)}
+                            >
+                              <Edit3 size={12} /> Revise Policy in Editor
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="btn-secondary-custom btn-xs-custom"
+                            onClick={() =>
+                              prepareQuickReply(
+                                'Addressed',
+                                'Updated policy settings to address the auditor findings.'
+                              )
+                            }
+                          >
+                            <CheckCheck size={12} /> Mark Addressed
+                          </button>
+                        </>
+                      )}
+                      {isAuditor && isAnalystAddressed && (
+                        <>
+                          <button
+                            type="button"
+                            className="btn-cyan-custom btn-xs-custom"
+                            onClick={() =>
+                              prepareQuickReply(
+                                'Approved',
+                                'Verified analyst revisions. Report is approved.'
+                              )
+                            }
+                          >
+                            <CheckCircle size={12} /> Approve Report
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-secondary-custom btn-xs-custom"
+                            onClick={() =>
+                              prepareQuickReply('Needs Revision', '')
+                            }
+                          >
+                            <AlertTriangle size={12} /> Request Revision
+                          </button>
+                        </>
+                      )}
+                    </div>
                   </div>
-                  <p className="feedback-item-body">{fb.comment}</p>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </section>

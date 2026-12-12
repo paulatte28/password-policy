@@ -98,6 +98,11 @@ class EvaluationReport(Base):
 
     evaluated_by_user = Column(String(255), default="Anonymous")
     evaluated_at = Column(DateTime, default=datetime.datetime.utcnow, index=True)
+    review_status = Column(String(50), nullable=False, default="Pending Review") # Pending Review, Approved, Needs Revision, Flagged, Addressed
+    parent_report_id = Column(Integer, nullable=True)
+    is_archived = Column(Boolean, default=False, nullable=False)
+    archived_at = Column(DateTime, nullable=True)
+    archived_by = Column(String(255), nullable=True)
 
 class AuditLog(Base):
     __tablename__ = "audit_logs"
@@ -169,4 +174,5 @@ class Notification(Base):
     category = Column(String(50), nullable=False, default="info") # feedback, activation_request, policy_activated, info
     report_id = Column(Integer, nullable=True)
     is_read = Column(Boolean, default=False, nullable=False)
+    is_archived = Column(Boolean, default=False, nullable=False)
     created_at = Column(DateTime, default=datetime.datetime.utcnow, index=True)

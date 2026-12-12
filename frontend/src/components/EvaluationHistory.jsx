@@ -1,20 +1,23 @@
 import React, { useState, useEffect } from 'react';
-import { Search, Eye, Download } from 'lucide-react';
+import { Search, Eye, Download, Edit3, MessageSquare, Archive, RotateCcw } from 'lucide-react';
 import { api } from '../api';
+import RowActionsMenu from './RowActionsMenu';
 
-export default function EvaluationHistory({ onViewReport }) {
+export default function EvaluationHistory({ user, onViewReport, onRevisePolicy }) {
   const [reports, setReports] = useState([]);
   const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState('ALL');
+  const [showArchived, setShowArchived] = useState(false);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    loadReports();
-  }, []);
+    loadReports(showArchived);
+  }, [showArchived]);
 
-  async function loadReports() {
+  async function loadReports(archived = showArchived) {
     try {
       setLoading(true);
-      const data = await api.getReports();
+      const data = await api.getReports(archived);
       setReports(data);
     } catch (err) {
       console.error('Failed to load reports', err);
@@ -23,12 +26,37 @@ export default function EvaluationHistory({ onViewReport }) {
     }
   }
 
-  const filtered = reports.filter(
-    (r) =>
+  async function handleArchive(id) {
+    try {
+      await api.archiveReport(id);
+      setReports((prev) => prev.filter((r) => r.id !== id));
+    } catch (err) {
+      alert(err.message);
+    }
+  }
+
+  async function handleRestore(id) {
+    try {
+      await api.restoreReport(id);
+      setReports((prev) => prev.filter((r) => r.id !== id));
+    } catch (err) {
+      alert(err.message);
+    }
+  }
+
+  const isAnalyst = user?.role === 'Security Analyst';
+  const isAuditor = user?.role === 'Auditor' || user?.role === 'Viewer';
+  const canArchive = user?.role === 'Security Analyst' || user?.role === 'Administrator';
+
+  const filtered = reports.filter((r) => {
+    const matchesSearch =
       r.policy_name.toLowerCase().includes(search.toLowerCase()) ||
       r.standard_name.toLowerCase().includes(search.toLowerCase()) ||
-      r.evaluated_by_user.toLowerCase().includes(search.toLowerCase())
-  );
+      r.evaluated_by_user.toLowerCase().includes(search.toLowerCase());
+    const status = r.review_status || 'Pending Review';
+    const matchesStatus = statusFilter === 'ALL' || status === statusFilter;
+    return matchesSearch && matchesStatus;
+  });
 
   return (
     <div className="workspace-page">
@@ -41,16 +69,48 @@ export default function EvaluationHistory({ onViewReport }) {
           </p>
         </div>
 
-        <div style={{ position: 'relative', minWidth: '260px' }}>
-          <Search size={16} style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)' }} />
-          <input
-            type="text"
-            placeholder="Search policies or standards..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+          <div style={{ display: 'inline-flex', gap: '6px' }}>
+            <button
+              type="button"
+              className={`btn-secondary-custom btn-sm-custom${!showArchived ? ' active-tab' : ''}`}
+              onClick={() => setShowArchived(false)}
+            >
+              Active
+            </button>
+            <button
+              type="button"
+              className={`btn-secondary-custom btn-sm-custom${showArchived ? ' active-tab' : ''}`}
+              onClick={() => setShowArchived(true)}
+            >
+              <Archive size={14} /> Archived
+            </button>
+          </div>
+          <select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
             className="sec-input"
-            style={{ paddingLeft: '36px' }}
-          />
+            style={{ minWidth: '175px', width: 'auto' }}
+            aria-label="Filter by review status"
+          >
+            <option value="ALL">All Statuses</option>
+            <option value="Pending Review">Pending Review</option>
+            <option value="Needs Revision">Needs Revision</option>
+            <option value="Flagged">Flagged</option>
+            <option value="Addressed">Addressed</option>
+            <option value="Approved">Approved</option>
+          </select>
+          <div style={{ position: 'relative', minWidth: '240px' }}>
+            <Search size={16} style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)' }} />
+            <input
+              type="text"
+              placeholder="Search policies or standards..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              className="sec-input"
+              style={{ paddingLeft: '36px' }}
+            />
+          </div>
         </div>
       </div>
 
@@ -62,6 +122,7 @@ export default function EvaluationHistory({ onViewReport }) {
               <th style={{ padding: '14px 20px' }}>Benchmark Standard</th>
               <th style={{ padding: '14px 20px' }}>Rating &amp; Grade</th>
               <th style={{ padding: '14px 20px' }}>Risk Level</th>
+              <th style={{ padding: '14px 20px' }}>Review Status</th>
               <th style={{ padding: '14px 20px' }}>Evaluator</th>
               <th style={{ padding: '14px 20px' }}>Date</th>
               <th style={{ padding: '14px 20px', textAlign: 'right' }}>Actions</th>
@@ -73,9 +134,20 @@ export default function EvaluationHistory({ onViewReport }) {
               if (r.risk_level === 'Critical' || r.risk_level === 'High') badgeClass = 'badge-fail';
               else if (r.risk_level === 'Moderate') badgeClass = 'badge-warning';
 
+              const reviewStatus = r.review_status || 'Pending Review';
+              const statusSlug = reviewStatus.toLowerCase().replace(/\s+/g, '-');
+              const needsRevision = reviewStatus === 'Needs Revision' || reviewStatus === 'Flagged';
+
               return (
                 <tr key={r.id} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
-                  <td style={{ padding: '14px 20px', fontWeight: 600, color: 'var(--text-primary)' }}>{r.policy_name}</td>
+                  <td style={{ padding: '14px 20px', fontWeight: 600, color: 'var(--text-primary)' }}>
+                    {r.policy_name}
+                    {r.parent_report_id && (
+                      <span style={{ display: 'block', fontSize: '0.72rem', color: 'var(--text-muted)', fontWeight: 500 }}>
+                        Revised from Report #{r.parent_report_id}
+                      </span>
+                    )}
+                  </td>
                   <td style={{ padding: '14px 20px', color: 'var(--text-secondary)' }}>{r.standard_name}</td>
                   <td style={{ padding: '14px 20px' }}>
                     <span style={{ fontWeight: 700, color: r.overall_compliance_score >= 80 ? 'var(--color-pass)' : r.overall_compliance_score >= 60 ? 'var(--color-warning)' : 'var(--color-fail)' }}>
@@ -88,19 +160,54 @@ export default function EvaluationHistory({ onViewReport }) {
                   <td style={{ padding: '14px 20px' }}>
                     <span className={badgeClass}>{r.risk_level}</span>
                   </td>
+                  <td style={{ padding: '14px 20px' }}>
+                    <span className={`feedback-status-pill status-${statusSlug}`}>
+                      {reviewStatus}
+                    </span>
+                  </td>
                   <td style={{ padding: '14px 20px', color: 'var(--text-muted)', fontSize: '0.82rem' }}>{r.evaluated_by_user}</td>
                   <td style={{ padding: '14px 20px', color: 'var(--text-muted)', fontSize: '0.82rem' }}>
                     {new Date(r.evaluated_at).toLocaleString()}
                   </td>
-                  <td style={{ padding: '14px 20px', textAlign: 'right' }}>
-                    <div style={{ display: 'inline-flex', gap: '8px' }}>
-                      <button onClick={() => onViewReport(r.id)} className="btn-cyan-custom" style={{ padding: '6px 12px', fontSize: '0.78rem' }}>
-                        <Eye size={13} /> View
-                      </button>
-                      <button onClick={() => api.downloadReportCsv(r.id).catch((err) => alert(err.message))} className="btn-secondary-custom" style={{ padding: '6px 12px', fontSize: '0.78rem' }}>
-                        <Download size={13} /> CSV
-                      </button>
-                    </div>
+                  <td style={{ padding: '14px 20px', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                    <RowActionsMenu
+                      items={[
+                        ...(isAnalyst && !showArchived && needsRevision && onRevisePolicy
+                          ? [{
+                              label: 'Revise Policy',
+                              icon: <Edit3 size={14} />,
+                              tone: 'warning',
+                              onClick: () => onRevisePolicy(r.id),
+                            }]
+                          : []),
+                        {
+                          label: isAuditor ? 'Review Report' : 'View Report',
+                          icon: isAuditor ? <MessageSquare size={14} /> : <Eye size={14} />,
+                          tone: 'primary',
+                          onClick: () => onViewReport(r.id),
+                        },
+                        {
+                          label: 'Export CSV',
+                          icon: <Download size={14} />,
+                          onClick: () => api.downloadReportCsv(r.id).catch((err) => alert(err.message)),
+                        },
+                        ...(canArchive && !showArchived
+                          ? [{
+                              label: 'Archive',
+                              icon: <Archive size={14} />,
+                              onClick: () => handleArchive(r.id),
+                            }]
+                          : []),
+                        ...(canArchive && showArchived
+                          ? [{
+                              label: 'Restore',
+                              icon: <RotateCcw size={14} />,
+                              tone: 'primary',
+                              onClick: () => handleRestore(r.id),
+                            }]
+                          : []),
+                      ]}
+                    />
                   </td>
                 </tr>
               );
@@ -109,7 +216,9 @@ export default function EvaluationHistory({ onViewReport }) {
         </table>
         {filtered.length === 0 && !loading && (
           <div style={{ textAlign: 'center', padding: '40px', color: 'var(--text-muted)' }}>
-            No evaluation reports matched your search criteria.
+            {showArchived
+              ? 'No archived evaluation reports.'
+              : 'No evaluation reports matched your search criteria.'}
           </div>
         )}
       </div>

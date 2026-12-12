@@ -2299,3 +2299,53 @@ textarea:focus-visible {
   align-items: center;
   gap: 8px;
 }
+
+/* 3-dots Row Actions Dropdown */
+.row-actions-trigger {
+  padding: 6px 8px;
+  min-width: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.row-actions-menu {
+  min-width: 170px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-card);
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.row-actions-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 10px;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 0.84rem;
+  font-weight: 600;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.row-actions-item:hover {
+  background: var(--bg-inset);
+}
+
+.row-actions-item.tone-primary {
+  color: var(--primary);
+}
+
+.row-actions-item.tone-warning {
+  color: var(--color-warning);
+}

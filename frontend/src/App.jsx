@@ -12,6 +12,7 @@ import StandardsManager from './components/StandardsManager';
 import UserManagement from './components/UserManagement';
 import AuditLogsView from './components/AuditLogsView';
 import NotificationsView from './components/NotificationsView';
+import ArchiveView from './components/ArchiveView';
 import ProfileModal from './components/ProfileModal';
 import { api } from './api';
 
@@ -20,18 +21,26 @@ export default function App() {
   const [user, setUser] = useState(null);
   const [checkingSession, setCheckingSession] = useState(true);
   const [selectedReport, setSelectedReport] = useState(null);
+  const [revisionContext, setRevisionContext] = useState(null);
   const [showChangePassword, setShowChangePassword] = useState(false);
   const [showProfile, setShowProfile] = useState(false);
   const [notifications, setNotifications] = useState([]);
+  const [archivedNotifications, setArchivedNotifications] = useState([]);
   const [unreadCount, setUnreadCount] = useState(0);
+  const [archivedNotifCount, setArchivedNotifCount] = useState(0);
   const [topBellOpen, setTopBellOpen] = useState(false);
 
   async function refreshNotifications() {
     if (!localStorage.getItem('token')) return;
     try {
-      const data = await api.getNotifications();
-      setNotifications(data.items || []);
-      setUnreadCount(data.unread_count || 0);
+      const [activeData, archivedData] = await Promise.all([
+        api.getNotifications(false),
+        api.getNotifications(true),
+      ]);
+      setNotifications(activeData.items || []);
+      setUnreadCount(activeData.unread_count || 0);
+      setArchivedNotifications(archivedData.items || []);
+      setArchivedNotifCount(activeData.archived_count ?? (archivedData.items || []).length);
     } catch {
       // ignore background notification errors
     }
@@ -69,7 +78,9 @@ export default function App() {
     localStorage.removeItem('token');
     setUser(null);
     setNotifications([]);
+    setArchivedNotifications([]);
     setUnreadCount(0);
+    setArchivedNotifCount(0);
     setActiveTab('dashboard');
     setShowChangePassword(false);
   }
@@ -94,6 +105,16 @@ export default function App() {
     refreshNotifications();
   }
 
+  async function handleArchiveNotification(id) {
+    await api.archiveNotification(id).catch((err) => alert(err.message));
+    refreshNotifications();
+  }
+
+  async function handleRestoreNotification(id) {
+    await api.restoreNotification(id).catch((err) => alert(err.message));
+    refreshNotifications();
+  }
+
   async function handleViewReport(id) {
     try {
       const report = await api.getReport(id);
@@ -101,6 +122,24 @@ export default function App() {
       setActiveTab('report');
     } catch (err) {
       alert(`Could not load report: ${err.message}`);
+    }
+  }
+
+  async function handleStartRevision(reportOrId) {
+    try {
+      const report = typeof reportOrId === 'object' && reportOrId?.policy_snapshot
+        ? reportOrId
+        : await api.getReport(typeof reportOrId === 'object' ? reportOrId.id : reportOrId);
+      setRevisionContext({
+        reportId: report.id,
+        policyName: report.policy_name,
+        standardId: report.standard_id || 'NIST_SP_800_63B',
+        reviewStatus: report.review_status || 'Needs Revision',
+        policy: report.policy_snapshot || null,
+      });
+      setActiveTab('evaluate');
+    } catch (err) {
+      alert(`Could not load policy for revision: ${err.message}`);
     }
   }
 
@@ -133,8 +172,11 @@ export default function App() {
         {activeTab === 'evaluate' && (
           <PolicyEvaluator
             user={user}
+            revisionContext={revisionContext}
+            onClearRevision={() => setRevisionContext(null)}
             onNotifySuccess={refreshNotifications}
             onEvaluationComplete={(report) => {
+              setRevisionContext(null);
               setSelectedReport(report);
               setActiveTab('report');
               refreshNotifications();
@@ -146,22 +188,46 @@ export default function App() {
             report={selectedReport}
             user={user}
             onNotifySuccess={refreshNotifications}
+            onRevisePolicy={handleStartRevision}
+            onViewReport={handleViewReport}
             onBack={() => setActiveTab('history')}
             onCompare={() => setActiveTab('compare')}
           />
         )}
         {activeTab === 'compare' && <PolicyCompare onViewReport={handleViewReport} />}
-        {activeTab === 'history' && <EvaluationHistory onViewReport={handleViewReport} />}
+        {activeTab === 'history' && (
+          <EvaluationHistory
+            user={user}
+            onViewReport={handleViewReport}
+            onRevisePolicy={handleStartRevision}
+          />
+        )}
+        {activeTab === 'archive' && (
+          <ArchiveView
+            user={user}
+            archivedNotifications={archivedNotifications}
+            onViewReport={handleViewReport}
+            onOpenNotification={handleOpenNotification}
+            onRestoreNotification={handleRestoreNotification}
+            onRefreshNotifications={refreshNotifications}
+          />
+        )}
         {activeTab === 'standards' && <StandardsManager user={user} />}
         {activeTab === 'audit' && (user.role === 'Administrator' || user.role === 'Auditor' || user.role === 'Viewer') && <AuditLogsView />}
         {activeTab === 'users' && user.role === 'Administrator' && <UserManagement />}
         {activeTab === 'notifications' && (
           <NotificationsView
+            user={user}
             notifications={notifications}
+            archivedNotifications={archivedNotifications}
             unreadCount={unreadCount}
+            archivedCount={archivedNotifCount}
             onOpenNotification={handleOpenNotification}
+            onRevisePolicy={handleStartRevision}
             onMarkRead={handleMarkNotificationRead}
             onMarkAllRead={handleMarkAllRead}
+            onArchiveNotification={handleArchiveNotification}
+            onRestoreNotification={handleRestoreNotification}
           />
         )}
       </main>

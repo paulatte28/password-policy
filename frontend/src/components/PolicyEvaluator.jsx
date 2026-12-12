@@ -9,10 +9,18 @@ import {
   SlidersVertical,
   Play,
   BellRing,
+  AlertTriangle,
+  X,
 } from 'lucide-react';
 import { api } from '../api';
 
-export default function PolicyEvaluator({ onEvaluationComplete, user, onNotifySuccess }) {
+export default function PolicyEvaluator({
+  onEvaluationComplete,
+  user,
+  onNotifySuccess,
+  revisionContext,
+  onClearRevision,
+}) {
   const [standards, setStandards] = useState([]);
   const [selectedStandard, setSelectedStandard] = useState('NIST_SP_800_63B');
   const [loading, setLoading] = useState(false);
@@ -44,13 +52,29 @@ export default function PolicyEvaluator({ onEvaluationComplete, user, onNotifySu
 
   useEffect(() => {
     loadStandards();
-    api.getActivePolicy()
-      .then((data) => {
-        setActivePolicyName(data?.name || null);
-        if (data) setPolicy(data);
-      })
-      .catch(() => {});
+    if (!revisionContext) {
+      api.getActivePolicy()
+        .then((data) => {
+          setActivePolicyName(data?.name || null);
+          if (data) setPolicy(data);
+        })
+        .catch(() => {});
+    }
   }, []);
+
+  useEffect(() => {
+    if (revisionContext?.policy) {
+      const snap = revisionContext.policy;
+      setPolicy((prev) => ({
+        ...prev,
+        ...snap,
+        name: snap.name || revisionContext.policyName || prev.name,
+      }));
+      if (revisionContext.standardId) {
+        setSelectedStandard(revisionContext.standardId);
+      }
+    }
+  }, [revisionContext]);
 
   async function handleActivate() {
     if (
@@ -186,6 +210,7 @@ export default function PolicyEvaluator({ onEvaluationComplete, user, onNotifySu
         ...policy,
         standard_id: selectedStandard,
         save_report: true,
+        revised_from_report_id: revisionContext?.reportId || null,
       };
       const result = await api.evaluatePolicy(payload);
       onEvaluationComplete(result);
@@ -215,6 +240,42 @@ export default function PolicyEvaluator({ onEvaluationComplete, user, onNotifySu
 
   return (
     <div className="workspace-page policy-editor">
+      {revisionContext && (
+        <div
+          className="sec-card"
+          style={{
+            marginBottom: '20px',
+            borderLeft: '4px solid var(--color-warning)',
+            background: 'var(--color-warning-bg)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: '12px',
+            padding: '14px 18px',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+            <AlertTriangle size={18} style={{ color: 'var(--color-warning)', flexShrink: 0 }} />
+            <div>
+              <strong style={{ fontSize: '0.92rem' }}>
+                Revising Report #{revisionContext.reportId}: {revisionContext.policyName}
+              </strong>
+              <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+                Status: <strong>{revisionContext.reviewStatus}</strong> — Adjust the weak rules below and click{' '}
+                <strong>Evaluate &amp; Generate Report</strong> to submit a revised report for Auditor re-review.
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            className="btn-secondary-custom btn-sm-custom"
+            onClick={() => onClearRevision?.()}
+          >
+            <X size={14} /> Cancel Revision
+          </button>
+        </div>
+      )}
       <div style={{ marginBottom: '28px' }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '16px', marginBottom: '12px' }}>
           <div>

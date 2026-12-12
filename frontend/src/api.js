@@ -190,9 +190,33 @@ export const api = {
     return res.json();
   },
 
-  async getReports() {
-    const res = await fetch(`${API_BASE}/reports`, { headers: getAuthHeaders() });
+  async getReports(archived = false) {
+    const res = await fetch(`${API_BASE}/reports?archived=${archived ? 'true' : 'false'}`, { headers: getAuthHeaders() });
     if (!res.ok) throw new Error('Failed to load reports');
+    return res.json();
+  },
+
+  async archiveReport(id) {
+    const res = await fetch(`${API_BASE}/reports/${id}/archive`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || 'Failed to archive report');
+    }
+    return res.json();
+  },
+
+  async restoreReport(id) {
+    const res = await fetch(`${API_BASE}/reports/${id}/restore`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || 'Failed to restore report');
+    }
     return res.json();
   },
 
@@ -271,8 +295,8 @@ export const api = {
     return res.json();
   },
 
-  async getNotifications() {
-    const res = await fetch(`${API_BASE}/notifications`, { headers: getAuthHeaders() });
+  async getNotifications(archived = false) {
+    const res = await fetch(`${API_BASE}/notifications?archived=${archived ? 'true' : 'false'}`, { headers: getAuthHeaders() });
     if (!res.ok) throw new Error('Failed to load notifications');
     return res.json();
   },
@@ -305,6 +329,24 @@ export const api = {
       headers: getAuthHeaders(),
     });
     if (!res.ok) throw new Error('Failed to mark notifications read');
+    return res.json();
+  },
+
+  async archiveNotification(id) {
+    const res = await fetch(`${API_BASE}/notifications/${id}/archive`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+    });
+    if (!res.ok) throw new Error('Failed to archive notification');
+    return res.json();
+  },
+
+  async restoreNotification(id) {
+    const res = await fetch(`${API_BASE}/notifications/${id}/restore`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+    });
+    if (!res.ok) throw new Error('Failed to restore notification');
     return res.json();
   },
 };

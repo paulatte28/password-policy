@@ -13,7 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response, FileResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session
-from sqlalchemy import or_, text
+from sqlalchemy import or_, text, inspect
 
 from backend.database import engine, Base, get_db
 from backend.models import (
@@ -38,9 +38,48 @@ from backend.policy_enforcement import (
 # Create tables
 Base.metadata.create_all(bind=engine)
 
+
+def ensure_schema_columns():
+    """Add new columns to existing tables when upgrading an existing DB."""
+    inspector = inspect(engine)
+    tables = inspector.get_table_names()
+    if "evaluation_reports" in tables:
+        existing_cols = {col["name"] for col in inspector.get_columns("evaluation_reports")}
+        with engine.begin() as conn:
+            if "review_status" not in existing_cols:
+                conn.execute(text("ALTER TABLE evaluation_reports ADD COLUMN review_status VARCHAR(50) NOT NULL DEFAULT 'Pending Review'"))
+            if "parent_report_id" not in existing_cols:
+                conn.execute(text("ALTER TABLE evaluation_reports ADD COLUMN parent_report_id INTEGER"))
+            if "is_archived" not in existing_cols:
+                conn.execute(text("ALTER TABLE evaluation_reports ADD COLUMN is_archived BOOLEAN NOT NULL DEFAULT FALSE"))
+            if "archived_at" not in existing_cols:
+                conn.execute(text("ALTER TABLE evaluation_reports ADD COLUMN archived_at TIMESTAMP"))
+            if "archived_by" not in existing_cols:
+                conn.execute(text("ALTER TABLE evaluation_reports ADD COLUMN archived_by VARCHAR(255)"))
+    if "notifications" in tables:
+        notif_cols = {col["name"] for col in inspector.get_columns("notifications")}
+        with engine.begin() as conn:
+            if "is_archived" not in notif_cols:
+                conn.execute(text("ALTER TABLE notifications ADD COLUMN is_archived BOOLEAN NOT NULL DEFAULT FALSE"))
+
+
+ensure_schema_columns()
+
 # Seed database on initial startup
 with Session(bind=engine) as db:
     seed_database(db)
+    # Backfill review_status for existing reports that already have feedback
+    reports_pending = db.query(EvaluationReport).filter(EvaluationReport.review_status == "Pending Review").all()
+    for rep in reports_pending:
+        latest_fb = (
+            db.query(ReportFeedback)
+            .filter(ReportFeedback.report_id == rep.id, ReportFeedback.status.in_(["Approved", "Needs Revision", "Flagged", "Addressed"]))
+            .order_by(ReportFeedback.created_at.desc())
+            .first()
+        )
+        if latest_fb:
+            rep.review_status = latest_fb.status
+    db.commit()
 
 app = FastAPI(
     title="PasswordPolicy Checker API",
@@ -512,21 +551,47 @@ def evaluate_policy_endpoint(
             warning_count=eval_result["warning_count"],
             failed_count=eval_result["failed_count"],
             evaluated_by_user=evaluator_name,
-            evaluated_at=datetime.datetime.utcnow()
+            evaluated_at=datetime.datetime.utcnow(),
+            review_status="Pending Review",
+            parent_report_id=req.revised_from_report_id,
         )
         db.add(report)
         db.flush()
         report_id = report.id
 
-        # Notify active Auditors that a new evaluation report is ready for review
+        is_revision = False
+        if req.revised_from_report_id:
+            parent_rep = db.query(EvaluationReport).filter(EvaluationReport.id == req.revised_from_report_id).first()
+            if parent_rep:
+                is_revision = True
+                if parent_rep.review_status in ("Needs Revision", "Flagged", "Pending Review"):
+                    parent_rep.review_status = "Addressed"
+                db.add(ReportFeedback(
+                    report_id=parent_rep.id,
+                    author_id=current_user.id,
+                    author_name=evaluator_name,
+                    author_role=evaluator_role,
+                    status="Addressed",
+                    comment=f"Policy revised and re-evaluated in Report #{report_id} ({eval_result['overall_compliance_score']}%, Grade {eval_result['grade_letter']}).",
+                ))
+
+        # Notify active Auditors that a new or revised evaluation report is ready for review
         auditors = db.query(User).filter(User.is_active == True, User.role == "Auditor", User.id != current_user.id).all()
         for auditor in auditors:
             db.add(Notification(
                 recipient_user_id=auditor.id,
                 sender_name=evaluator_name,
                 sender_role=evaluator_role,
-                title=f"New Evaluation Report: {req.name} ({eval_result['overall_compliance_score']}%)",
-                message=f"{evaluator_name} evaluated '{req.name}' against {std.name} (Grade {eval_result['grade_letter']}, {eval_result['risk_level']} Risk). Ready for audit review.",
+                title=(
+                    f"Revised Report Ready ({eval_result['overall_compliance_score']}%): {req.name}"
+                    if is_revision
+                    else f"New Evaluation Report: {req.name} ({eval_result['overall_compliance_score']}%)"
+                ),
+                message=(
+                    f"{evaluator_name} revised '{req.name}' (from Report #{req.revised_from_report_id}) against {std.name} — Grade {eval_result['grade_letter']}, {eval_result['risk_level']} Risk. Ready for re-audit."
+                    if is_revision
+                    else f"{evaluator_name} evaluated '{req.name}' against {std.name} (Grade {eval_result['grade_letter']}, {eval_result['risk_level']} Risk). Ready for audit review."
+                ),
                 category="info",
                 report_id=report_id,
             ))
@@ -555,7 +620,9 @@ def evaluate_policy_endpoint(
         "warning_count": eval_result["warning_count"],
         "failed_count": eval_result["failed_count"],
         "evaluated_at": datetime.datetime.utcnow(),
-        "evaluated_by": evaluator_name
+        "evaluated_by": evaluator_name,
+        "review_status": "Pending Review",
+        "parent_report_id": req.revised_from_report_id,
     }
 
 @app.post("/api/policies/import")
@@ -687,8 +754,13 @@ async def import_policy_file(
 # EVALUATION REPORTS & EXPORT
 # -------------------------------------------------------------
 @app.get("/api/reports", dependencies=[Depends(get_current_user)])
-def list_reports(db: Session = Depends(get_db)):
-    reports = db.query(EvaluationReport).order_by(EvaluationReport.evaluated_at.desc()).all()
+def list_reports(archived: bool = Query(False), db: Session = Depends(get_db)):
+    reports = (
+        db.query(EvaluationReport)
+        .filter(EvaluationReport.is_archived == archived)
+        .order_by(EvaluationReport.evaluated_at.desc())
+        .all()
+    )
     results = []
     for r in reports:
         results.append({
@@ -703,7 +775,12 @@ def list_reports(db: Session = Depends(get_db)):
             "warning_count": r.warning_count,
             "failed_count": r.failed_count,
             "evaluated_by_user": r.evaluated_by_user,
-            "evaluated_at": r.evaluated_at
+            "evaluated_at": r.evaluated_at,
+            "review_status": r.review_status or "Pending Review",
+            "parent_report_id": r.parent_report_id,
+            "is_archived": bool(r.is_archived),
+            "archived_at": r.archived_at,
+            "archived_by": r.archived_by,
         })
     return results
 
@@ -729,8 +806,61 @@ def get_report(report_id: int, db: Session = Depends(get_db)):
         "warning_count": r.warning_count,
         "failed_count": r.failed_count,
         "evaluated_by_user": r.evaluated_by_user,
-        "evaluated_at": r.evaluated_at
+        "evaluated_at": r.evaluated_at,
+        "review_status": r.review_status or "Pending Review",
+        "parent_report_id": r.parent_report_id,
+        "is_archived": bool(r.is_archived),
+        "archived_at": r.archived_at,
+        "archived_by": r.archived_by,
     }
+
+
+@app.post("/api/reports/{report_id}/archive")
+def archive_report(
+    report_id: int,
+    request: Request,
+    current_user: User = Depends(require_analyst_or_admin),
+    db: Session = Depends(get_db),
+):
+    r = db.query(EvaluationReport).filter(EvaluationReport.id == report_id).first()
+    if not r:
+        raise HTTPException(status_code=404, detail="Report not found")
+    r.is_archived = True
+    r.archived_at = datetime.datetime.utcnow()
+    r.archived_by = current_user.full_name
+    client_ip = request.client.host if request.client else "127.0.0.1"
+    record_audit(
+        db, "REPORT_ARCHIVED",
+        f"Archived evaluation report #{r.id} ('{r.policy_name}').",
+        current_user.full_name, current_user.role, client_ip, r.overall_compliance_score,
+        commit=False,
+    )
+    db.commit()
+    return {"ok": True, "id": r.id, "is_archived": True, "archived_at": r.archived_at, "archived_by": r.archived_by}
+
+
+@app.post("/api/reports/{report_id}/restore")
+def restore_report(
+    report_id: int,
+    request: Request,
+    current_user: User = Depends(require_analyst_or_admin),
+    db: Session = Depends(get_db),
+):
+    r = db.query(EvaluationReport).filter(EvaluationReport.id == report_id).first()
+    if not r:
+        raise HTTPException(status_code=404, detail="Report not found")
+    r.is_archived = False
+    r.archived_at = None
+    r.archived_by = None
+    client_ip = request.client.host if request.client else "127.0.0.1"
+    record_audit(
+        db, "REPORT_RESTORED",
+        f"Restored evaluation report #{r.id} ('{r.policy_name}') from archive.",
+        current_user.full_name, current_user.role, client_ip, r.overall_compliance_score,
+        commit=False,
+    )
+    db.commit()
+    return {"ok": True, "id": r.id, "is_archived": False}
 
 @app.get("/api/reports/{report_id}/export-csv")
 def export_report_csv(
@@ -786,8 +916,8 @@ def export_report_csv(
 # -------------------------------------------------------------
 @app.get("/api/dashboard/stats", dependencies=[Depends(get_current_user)])
 def get_dashboard_stats(db: Session = Depends(get_db)):
-    total_evals = db.query(EvaluationReport).count()
-    reports = db.query(EvaluationReport).all()
+    reports = db.query(EvaluationReport).filter(EvaluationReport.is_archived == False).all()
+    total_evals = len(reports)
     avg_score = round(sum(r.overall_compliance_score for r in reports) / total_evals, 1) if total_evals > 0 else 0.0
     
     risk_counts = {"Low": 0, "Moderate": 0, "High": 0, "Critical": 0}
@@ -799,7 +929,13 @@ def get_dashboard_stats(db: Session = Depends(get_db)):
             grade_counts[r.grade_letter] += 1
 
     standards_count = db.query(StandardDefinition).count()
-    recent_reports = db.query(EvaluationReport).order_by(EvaluationReport.evaluated_at.desc()).limit(5).all()
+    recent_reports = (
+        db.query(EvaluationReport)
+        .filter(EvaluationReport.is_archived == False)
+        .order_by(EvaluationReport.evaluated_at.desc())
+        .limit(5)
+        .all()
+    )
 
     return {
         "total_evaluations": total_evals,
@@ -815,6 +951,7 @@ def get_dashboard_stats(db: Session = Depends(get_db)):
                 "overall_compliance_score": r.overall_compliance_score,
                 "grade_letter": r.grade_letter,
                 "risk_level": r.risk_level,
+                "review_status": r.review_status or "Pending Review",
                 "evaluated_at": r.evaluated_at
             }
             for r in recent_reports
@@ -912,6 +1049,12 @@ def add_report_feedback(
     )
     db.add(feedback)
 
+    # Update the report's overall review_status based on the action
+    if current_user.role == "Auditor" and status_val in ("Approved", "Needs Revision", "Flagged"):
+        report.review_status = status_val
+    elif current_user.role == "Security Analyst" and status_val == "Addressed":
+        report.review_status = "Addressed"
+
     # Notify relevant users based on who left feedback
     if current_user.role == "Auditor":
         recipients = db.query(User).filter(
@@ -957,20 +1100,39 @@ def add_report_feedback(
 
 
 @app.get("/api/notifications")
-def list_notifications(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+def list_notifications(
+    archived: bool = Query(False),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     items = (
         db.query(Notification)
-        .filter(Notification.recipient_user_id == current_user.id)
+        .filter(
+            Notification.recipient_user_id == current_user.id,
+            Notification.is_archived == archived,
+        )
         .order_by(Notification.created_at.desc())
         .limit(40)
         .all()
     )
     unread_count = (
         db.query(Notification)
-        .filter(Notification.recipient_user_id == current_user.id, Notification.is_read == False)
+        .filter(
+            Notification.recipient_user_id == current_user.id,
+            Notification.is_read == False,
+            Notification.is_archived == False,
+        )
         .count()
     )
-    return {"items": items, "unread_count": unread_count}
+    archived_count = (
+        db.query(Notification)
+        .filter(
+            Notification.recipient_user_id == current_user.id,
+            Notification.is_archived == True,
+        )
+        .count()
+    )
+    return {"items": items, "unread_count": unread_count, "archived_count": archived_count}
 
 
 @app.post("/api/notifications/notify-admin")
@@ -983,6 +1145,14 @@ def notify_admin_for_policy(
     admins = db.query(User).filter(User.is_active == True, User.role == "Administrator").all()
     if not admins:
         raise HTTPException(status_code=404, detail="No active administrators found to notify")
+
+    if payload.report_id:
+        rep = db.query(EvaluationReport).filter(EvaluationReport.id == payload.report_id).first()
+        if rep and rep.review_status in ("Needs Revision", "Flagged"):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Cannot request activation: Report #{rep.id} is marked '{rep.review_status}' by an Auditor. Revise the policy and re-evaluate or address the auditor's findings first.",
+            )
 
     score_txt = f" ({payload.compliance_score}%)" if payload.compliance_score is not None else ""
     custom_note = payload.message.strip() if payload.message else "Ready for administrator review and activation."
@@ -1023,7 +1193,7 @@ def notify_admin_for_policy(
         current_user.full_name,
         current_user.role,
         client_ip,
-        score_snapshot=payload.compliance_score,
+        score=payload.compliance_score,
         commit=False,
     )
     db.commit()
@@ -1055,7 +1225,43 @@ def mark_all_notifications_read(
     db.query(Notification).filter(
         Notification.recipient_user_id == current_user.id,
         Notification.is_read == False,
+        Notification.is_archived == False,
     ).update({"is_read": True})
+    db.commit()
+    return {"ok": True}
+
+
+@app.post("/api/notifications/{notification_id}/archive")
+def archive_notification(
+    notification_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    notif = db.query(Notification).filter(
+        Notification.id == notification_id,
+        Notification.recipient_user_id == current_user.id,
+    ).first()
+    if not notif:
+        raise HTTPException(status_code=404, detail="Notification not found")
+    notif.is_archived = True
+    notif.is_read = True
+    db.commit()
+    return {"ok": True}
+
+
+@app.post("/api/notifications/{notification_id}/restore")
+def restore_notification(
+    notification_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    notif = db.query(Notification).filter(
+        Notification.id == notification_id,
+        Notification.recipient_user_id == current_user.id,
+    ).first()
+    if not notif:
+        raise HTTPException(status_code=404, detail="Notification not found")
+    notif.is_archived = False
     db.commit()
     return {"ok": True}
 

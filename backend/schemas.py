@@ -71,6 +71,7 @@ class PolicyInput(BaseModel):
 class PolicyEvaluateRequest(PolicyInput):
     standard_id: str = "NIST_SP_800_63B"
     save_report: bool = True
+    revised_from_report_id: Optional[int] = None
 
 class Finding(BaseModel):
     rule_category: str # Length, Complexity, Lockout, Expiration, Reuse, Hygiene
@@ -106,6 +107,8 @@ class EvaluationResult(BaseModel):
     failed_count: int
     evaluated_at: datetime
     evaluated_by: str
+    review_status: str = "Pending Review"
+    parent_report_id: Optional[int] = None
 
 class StandardUpdate(BaseModel):
     recommended_min_length: int
